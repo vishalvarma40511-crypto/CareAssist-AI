@@ -1,14 +1,13 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { useTheme } from '../context/ThemeContext';
 import EmergencyAlert from '../components/EmergencyAlert';
 import TiltCard from '../components/TiltCard';
 import ConsultationPanel from '../components/ConsultationPanel';
 import { 
   Heart, Calendar, Pill, Plus, Check, MessageSquare, 
   Send, Mic, Volume2, ShieldAlert, Award, FileText, 
-  Search, Shield, PhoneCall, Video, UserCheck, X
+  Shield, PhoneCall, Video, UserCheck, X
 } from 'lucide-react';
 import EmergencySOS from '../components/EmergencySOS';
 import NearbyServices from '../components/NearbyServices';
@@ -24,10 +23,22 @@ interface ChatMessage {
   options?: string[];
 }
 
+const parseMedicineList = (raw: unknown): any[] => {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
 const PatientDashboard: React.FC = () => {
-  const { user, token, apiBase, updateUser } = useAuth();
+  const { user, token, apiBase } = useAuth();
   const { t, language } = useLanguage();
-  const { theme } = useTheme();
 
   // Dashboard Stats
   const [healthScore, setHealthScore] = useState(85);
@@ -36,7 +47,6 @@ const PatientDashboard: React.FC = () => {
   const [adherenceToday, setAdherenceToday] = useState<any[]>([]);
   const [recentConsultations, setRecentConsultations] = useState<any[]>([]);
   const [prescriptions, setPrescriptions] = useState<any[]>([]);
-  const [healthRecords, setHealthRecords] = useState<any[]>([]);
   const [verifiedDoctors, setVerifiedDoctors] = useState<any[]>([]);
 
   const [activeTab, setActiveTab] = useState<string>('dashboard');
@@ -55,12 +65,6 @@ const PatientDashboard: React.FC = () => {
   const [newMedDosage, setNewMedDosage] = useState('');
   const [medTimes, setMedTimes] = useState({ morning: false, afternoon: false, evening: false, night: false });
 
-  // Health Records Form States
-  const [showAddRecord, setShowAddRecord] = useState(false);
-  const [recordType, setRecordType] = useState<'allergy' | 'chronic_disease' | 'lab_report' | 'vaccination' | 'note'>('note');
-  const [recordTitle, setRecordTitle] = useState('');
-  const [recordDesc, setRecordDesc] = useState('');
-
   // Doctor Booking Form States
   const [selectedDoctorId, setSelectedDoctorId] = useState('');
   const [apptDate, setApptDate] = useState('');
@@ -71,13 +75,11 @@ const PatientDashboard: React.FC = () => {
   const [activeDoctorChatId, setActiveDoctorChatId] = useState<string | null>(null);
   const [doctorMessages, setDoctorMessages] = useState<any[]>([]);
   const [doctorMsgInput, setDoctorMsgInput] = useState('');
-  const [isCallingDoctor, setIsCallingDoctor] = useState<'video' | 'voice' | null>(null);
 
   // Prescription View Modal
   const [activePrescription, setActivePrescription] = useState<any | null>(null);
 
   // AI Report Lab States
-  const [reportText, setReportText] = useState('');
   const [analyzingReport, setAnalyzingReport] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
   const [scanStepText, setScanStepText] = useState('');
@@ -87,6 +89,7 @@ const PatientDashboard: React.FC = () => {
 
   // Consultation Panel State
   const [activeConsultation, setActiveConsultation] = useState<any | null>(null);
+  const [autoLocateNearby, setAutoLocateNearby] = useState(false);
 
   // Speech Recognition API reference
   const recognitionRef = useRef<any>(null);
@@ -160,11 +163,13 @@ const PatientDashboard: React.FC = () => {
         }
 
         const data = await res.json();
+        clearInterval(scanInterval);
+        setScanProgress(100);
         // Wait for scan animation to catch up or finish
         setTimeout(() => {
           setReportAnalysis(data);
           setAnalyzingReport(false);
-        }, 3000);
+        }, 1500);
 
       } catch (err: any) {
         clearInterval(scanInterval);
@@ -173,7 +178,7 @@ const PatientDashboard: React.FC = () => {
       }
     };
 
-    if (file.type.startsWith('text/')) {
+    if (file.type.startsWith('text/') || file.name.toLowerCase().endsWith('.txt')) {
       reader.readAsText(file);
     } else {
       // Simulate file reading for PDF/Images for robust demo
@@ -192,10 +197,10 @@ const PatientDashboard: React.FC = () => {
     }
 
     const textParts = [
-      reportAnalysis.reportType,
-      `Report for ${reportAnalysis.patientName}`,
-      `Problems detected: ${reportAnalysis.problems.join(', ')}`,
-      `Guidance: ${reportAnalysis.guidance}`
+      reportAnalysis.reportType || 'Medical Report',
+      `Report for ${reportAnalysis.patientName || 'Patient'}`,
+      `Problems detected: ${(reportAnalysis.problems || []).join(', ') || 'None'}`,
+      `Guidance: ${reportAnalysis.guidance || ''}`
     ];
     const fullText = textParts.join('. ');
 
@@ -214,11 +219,45 @@ const PatientDashboard: React.FC = () => {
     window.speechSynthesis.speak(utterance);
   };
 
+  const fetchDashboardData = useCallback(async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${apiBase}/patient/dashboard`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setHealthScore(data.healthScore);
+        setAppointments(data.appointments);
+        setReminders(data.reminders);
+        setAdherenceToday(data.adherenceToday);
+        setRecentConsultations(data.recentConsultations);
+        setPrescriptions(data.prescriptions);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  }, [apiBase, token]);
+
+  const fetchDoctors = useCallback(async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${apiBase}/patient/doctors`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (res.ok) setVerifiedDoctors(data);
+    } catch (err) {
+      console.error(err);
+    }
+  }, [apiBase, token]);
+
   useEffect(() => {
-    fetchDashboardData();
-    fetchHealthRecords();
-    fetchDoctors();
-  }, [token]);
+    if (token) {
+      fetchDashboardData();
+      fetchDoctors();
+    }
+  }, [token, fetchDashboardData, fetchDoctors]);
 
   // Speech Synthesis & Recognition Configuration
   useEffect(() => {
@@ -246,49 +285,6 @@ const PatientDashboard: React.FC = () => {
       recognitionRef.current = rec;
     }
   }, [language]);
-
-  const fetchDashboardData = async () => {
-    try {
-      const res = await fetch(`${apiBase}/patient/dashboard`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setHealthScore(data.healthScore);
-        setAppointments(data.appointments);
-        setReminders(data.reminders);
-        setAdherenceToday(data.adherenceToday);
-        setRecentConsultations(data.recentConsultations);
-        setPrescriptions(data.prescriptions);
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const fetchHealthRecords = async () => {
-    try {
-      const res = await fetch(`${apiBase}/patient/records`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (res.ok) setHealthRecords(data);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const fetchDoctors = async () => {
-    try {
-      const res = await fetch(`${apiBase}/patient/doctors`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (res.ok) setVerifiedDoctors(data);
-    } catch (err) {
-      console.error(err);
-    }
-  };
 
   // Toggle Medication Adherence
   const handleToggleAdherence = async (reminderId: string, taken: boolean) => {
@@ -338,36 +334,13 @@ const PatientDashboard: React.FC = () => {
     }
   };
 
-  // Add Health Record
-  const handleAddRecord = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await fetch(`${apiBase}/patient/records`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          type: recordType,
-          title: recordTitle,
-          description: recordDesc
-        })
-      });
-      if (res.ok) {
-        setRecordTitle('');
-        setRecordDesc('');
-        setShowAddRecord(false);
-        fetchHealthRecords();
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
   // Book Appointment
   const handleBookAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!apptDate || isNaN(Date.parse(apptDate))) {
+      alert('Please select a valid appointment date and time.');
+      return;
+    }
     try {
       const res = await fetch(`${apiBase}/patient/appointments`, {
         method: 'POST',
@@ -391,7 +364,10 @@ const PatientDashboard: React.FC = () => {
         fetchDashboardData();
       } else {
         const errData = await res.json().catch(() => ({}));
-        alert(`Server Error: ${errData.details || errData.error || res.statusText}`);
+        const msg = Array.isArray(errData.error)
+          ? errData.error.map((item: any) => item.message || String(item)).join(', ')
+          : (errData.details || errData.error || res.statusText);
+        alert(`Server Error: ${msg}`);
       }
     } catch (err) {
       console.error(err);
@@ -409,6 +385,26 @@ const PatientDashboard: React.FC = () => {
       setChatInput('');
     }
     
+    // Build clean alternating history for Gemini (excluding previous error bubbles)
+    const sanitizedHistory: { role: 'user' | 'model'; parts: { text: string }[] }[] = [];
+    for (const m of chatMessages) {
+      if (m.role === 'model' && m.parts?.[0]?.text?.startsWith('⚠️ Error:')) continue;
+      if (sanitizedHistory.length === 0 && m.role !== 'user') continue;
+      const prevRole = sanitizedHistory[sanitizedHistory.length - 1]?.role;
+      if (prevRole === m.role) {
+        sanitizedHistory[sanitizedHistory.length - 1] = {
+          role: m.role,
+          parts: [{ text: `${sanitizedHistory[sanitizedHistory.length - 1].parts[0].text}\n${m.parts[0].text}` }]
+        };
+      } else {
+        sanitizedHistory.push({ role: m.role, parts: m.parts });
+      }
+    }
+    // Ensure history ends on 'model' before appending the new 'user' turn
+    if (sanitizedHistory.length > 0 && sanitizedHistory[sanitizedHistory.length - 1].role === 'user') {
+      sanitizedHistory.push({ role: 'model', parts: [{ text: 'Understood. Please continue.' }] });
+    }
+
     // Add user message to history local render
     const updatedMessages: ChatMessage[] = [
       ...chatMessages,
@@ -425,7 +421,7 @@ const PatientDashboard: React.FC = () => {
           'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({
-          chatHistory: chatMessages.map(m => ({ role: m.role, parts: m.parts })), // Strip custom options field for API compatibility
+          chatHistory: sanitizedHistory,
           currentMessage: userMsg,
           language: language
         })
@@ -439,6 +435,10 @@ const PatientDashboard: React.FC = () => {
       }
 
       if (data.emergency) {
+        setChatMessages([
+          ...updatedMessages,
+          { role: 'model', parts: [{ text: '🚨 Potential medical emergency detected. Please seek immediate emergency care.' }] }
+        ]);
         setTriggerEmergency(true);
         return;
       }
@@ -448,16 +448,17 @@ const PatientDashboard: React.FC = () => {
           ...updatedMessages,
           { 
             role: 'model', 
-            parts: [{ text: data.question }],
+            parts: [{ text: data.question || 'Could you share a bit more detail about your symptoms?' }],
             options: data.options || []
           }
         ]);
         // Trigger auto speech readout if preferred
-        speakText(data.question);
+        if (data.question) speakText(data.question);
       } else {
         // Complete evaluation received
         setAiAssessment(data);
-        const finalNote = `Assessment finished. Calculated Risk: ${data.riskLevel.toUpperCase()}.\n\nSummary:\n${data.summary}`;
+        const riskLabel = (data.riskLevel || 'low').toUpperCase();
+        const finalNote = `Assessment finished. Calculated Risk: ${riskLabel}.\n\nSummary:\n${data.summary || 'Assessment complete.'}`;
         setChatMessages([
           ...updatedMessages,
           { role: 'model', parts: [{ text: finalNote }] }
@@ -493,11 +494,17 @@ const PatientDashboard: React.FC = () => {
     }
 
     if (isRecording) {
-      recognitionRef.current.stop();
+      try {
+        recognitionRef.current.stop();
+      } catch { /* ignore */ }
       setIsRecording(false);
     } else {
-      setIsRecording(true);
-      recognitionRef.current.start();
+      try {
+        setIsRecording(true);
+        recognitionRef.current.start();
+      } catch {
+        setIsRecording(false);
+      }
     }
   };
 
@@ -548,7 +555,7 @@ const PatientDashboard: React.FC = () => {
   };
 
   const handleSharePrescription = () => {
-    alert(`Prescription secure link shared!\nLink: ${apiBase.replace('/api', '')}/prescriptions/share_${activePrescription.id}`);
+    alert(`Prescription secure link shared!\nLink: ${apiBase.replace(/\/api\/?$/, '')}/prescriptions/share_${activePrescription.id}`);
   };
 
   const isMedTaken = (reminderId: string) => {
@@ -559,7 +566,14 @@ const PatientDashboard: React.FC = () => {
     <div className="mx-auto max-w-7xl px-4 py-8">
       {/* Emergency alert overlay */}
       {triggerEmergency && (
-        <EmergencyAlert onClose={() => setTriggerEmergency(false)} />
+        <EmergencyAlert
+          onClose={() => setTriggerEmergency(false)}
+          onFindHospitals={() => {
+            setTriggerEmergency(false);
+            setAutoLocateNearby(true);
+            setActiveTab('nearby');
+          }}
+        />
       )}
 
       {/* Real-time Consultation Panel Overlay */}
@@ -830,7 +844,7 @@ const PatientDashboard: React.FC = () => {
                   onClick={() => setActiveTab('booking')}
                   className="text-xs font-bold text-brand-600 hover:underline dark:text-brand-400"
                 >
-                  Book an consultation
+                  Book a consultation
                 </button>
               </div>
 
@@ -850,13 +864,20 @@ const PatientDashboard: React.FC = () => {
                       <p className="text-xs text-secondary mt-1">{new Date(appt.appointment_date).toLocaleString()}</p>
                       
                       {appt.status === 'accepted' && (
-                        <div className="mt-3 flex flex-col gap-2">
+                        <div className="mt-3 flex gap-2">
                           <button
                             onClick={() => setActiveConsultation(appt)}
-                            className="flex items-center justify-center gap-2 w-full rounded-xl py-2 text-xs font-bold text-white shadow-lg transition-all animate-pulse-slow"
+                            className="flex items-center justify-center gap-2 flex-1 rounded-xl py-2 text-xs font-bold text-white shadow-lg transition-all animate-pulse-slow"
                             style={{ background: 'linear-gradient(135deg, #4f46e5, #7c3aed)' }}
                           >
-                            <Video className="h-3.5 w-3.5" /> Join Consultation Now
+                            <Video className="h-3.5 w-3.5" /> Join Consultation
+                          </button>
+                          <button
+                            onClick={() => openDoctorChat(appt.doctor_id)}
+                            className="flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-xs font-bold border border-slate-200 dark:border-slate-700 text-primary hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                            title="Direct Message"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       )}
@@ -1148,7 +1169,7 @@ const PatientDashboard: React.FC = () => {
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Possible Conditions</h4>
                   <ul className="space-y-1.5">
-                    {aiAssessment.conditions.map((c: string, i: number) => (
+                    {(aiAssessment.conditions || []).map((c: string, i: number) => (
                       <li key={i} className="text-xs text-primary font-medium flex items-center gap-2">
                         <span className="h-1.5 w-1.5 rounded-full bg-brand-500"></span>
                         <span>{c}</span>
@@ -1164,7 +1185,7 @@ const PatientDashboard: React.FC = () => {
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Home Care Instructions</h4>
                   <ul className="space-y-2">
-                    {aiAssessment.homeCare.map((hc: string, i: number) => (
+                    {(aiAssessment.homeCare || []).map((hc: string, i: number) => (
                       <li key={i} className="text-xs text-secondary leading-relaxed flex items-start gap-2">
                         <Check className="h-4 w-4 text-green-500 shrink-0 mt-0.5" />
                         <span>{hc}</span>
@@ -1382,7 +1403,6 @@ const PatientDashboard: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setReportAnalysis(null);
-                    setReportText('');
                   }}
                   className="text-xs font-bold text-red-500 border border-red-500/20 px-3 py-1.5 rounded-xl hover:bg-red-50 dark:hover:bg-red-950/20 transition"
                 >
@@ -1514,10 +1534,9 @@ const PatientDashboard: React.FC = () => {
 
               {/* Blood Dial Indicators */}
               <div className="grid gap-4 md:grid-cols-3">
-                {reportAnalysis.findings.map((f: any, idx: number) => {
+                {(reportAnalysis.findings || []).map((f: any, idx: number) => {
                   const isHigh = f.status === 'high';
                   const isLow = f.status === 'low';
-                  const isNormal = f.status === 'normal';
 
                   return (
                     <TiltCard key={idx}>
@@ -1585,7 +1604,7 @@ const PatientDashboard: React.FC = () => {
                     {language === 'te' ? 'తీసుకోవాల్సిన ఆహారాలు (Prioritize)' : language === 'hi' ? 'खाने योग्य खाद्य पदार्थ (प्रायोरिटी)' : 'Recommended Dietary Items'}
                   </h4>
                   <ul className="space-y-2.5 text-xs text-secondary font-semibold">
-                    {reportAnalysis.recommendedFoods.map((food: string, idx: number) => (
+                    {(reportAnalysis.recommendedFoods || []).map((food: string, idx: number) => (
                       <li key={idx} className="flex items-start gap-2">
                         <span className="text-green-500 select-none">•</span>
                         <span>{food}</span>
@@ -1601,7 +1620,7 @@ const PatientDashboard: React.FC = () => {
                     {language === 'te' ? 'నివారించాల్సిన ఆహారాలు (Restrict)' : language === 'hi' ? 'परहेज करने योग्य खाद्य पदार्थ (प्रतिबंधित)' : 'Foods to Restrict / Avoid'}
                   </h4>
                   <ul className="space-y-2.5 text-xs text-secondary font-semibold">
-                    {reportAnalysis.avoidedFoods.map((food: string, idx: number) => (
+                    {(reportAnalysis.avoidedFoods || []).map((food: string, idx: number) => (
                       <li key={idx} className="flex items-start gap-2">
                         <span className="text-red-500 select-none">•</span>
                         <span>{food}</span>
@@ -1784,7 +1803,7 @@ const PatientDashboard: React.FC = () => {
               <div>
                 <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-2.5">Medications</h4>
                 <div className="space-y-2.5">
-                  {JSON.parse(typeof activePrescription.medicine_data === 'string' ? activePrescription.medicine_data : JSON.stringify(activePrescription.medicine_data)).map((med: any, i: number) => (
+                  {parseMedicineList(activePrescription.medicine_data).map((med: any, i: number) => (
                     <div key={i} className="rounded-xl bg-slate-50 dark:bg-slate-950/40 p-3 text-xs flex justify-between items-center">
                       <div>
                         <span className="font-bold block">{med.name}</span>
@@ -1852,7 +1871,10 @@ const PatientDashboard: React.FC = () => {
 
       {/* Tab: Nearby Care */}
       {activeTab === 'nearby' && (
-        <NearbyServices />
+        <NearbyServices
+          autoLocate={autoLocateNearby}
+          onAutoLocateConsumed={() => setAutoLocateNearby(false)}
+        />
       )}
 
       {/* Tab: Secure Locker */}

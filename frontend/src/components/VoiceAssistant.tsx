@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Mic, MicOff, Volume2, Globe, Sparkles, X } from 'lucide-react';
 
 interface VoiceAssistantProps {
-  activeTab: string;
+  activeTab?: string;
   setActiveTab: (tab: string) => void;
   onTriggerSOS: () => void;
 }
@@ -16,7 +16,7 @@ const languages = [
   { code: 'ml-IN', label: 'മലയാളം (Malayalam)', greeting: 'നമസ്കാരം, ಇಂದು ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?', respond: 'നിങ്ങളുടെ അഭ്യർത്ഥനപ്രകാരം മോഡ്യൂൾ മാറ്റുന്നു.' }
 ];
 
-const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ activeTab, setActiveTab, onTriggerSOS }) => {
+const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ setActiveTab, onTriggerSOS }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [langCode, setLangCode] = useState('en-US');
   const [listening, setListening] = useState(false);
@@ -24,29 +24,9 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ activeTab, setActiveTab
   const [aiSpeechResponse, setAiSpeechResponse] = useState('');
   const [recognition, setRecognition] = useState<any | null>(null);
 
-  useEffect(() => {
-    // Initialize speech recognition
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const recObj = new SpeechRecognition();
-      recObj.continuous = false;
-      recObj.interimResults = false;
-      
-      recObj.onstart = () => setListening(true);
-      recObj.onerror = () => setListening(false);
-      recObj.onend = () => setListening(false);
-      
-      recObj.onresult = (event: any) => {
-        const text = event.results[0][0].transcript.toLowerCase();
-        setTranscript(text);
-        processCommand(text);
-      };
+  const currentLang = languages.find(l => l.code === langCode) || languages[0];
 
-      setRecognition(recObj);
-    }
-  }, [langCode]);
-
-  const speakText = (text: string) => {
+  const speakText = useCallback((text: string) => {
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
@@ -54,44 +34,21 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ activeTab, setActiveTab
       window.speechSynthesis.speak(utterance);
       setAiSpeechResponse(text);
     }
-  };
+  }, [langCode]);
 
-  const currentLang = languages.find(l => l.code === langCode) || languages[0];
-
-  const handleToggleOpen = () => {
-    const nextState = !isOpen;
-    setIsOpen(nextState);
-    if (nextState) {
-      // Speak warm greeting
-      setTimeout(() => speakText(currentLang.greeting), 300);
-    } else {
-      window.speechSynthesis.cancel();
-    }
-  };
-
-  const startListening = () => {
-    if (recognition) {
-      setTranscript('');
-      recognition.lang = langCode;
-      try {
-        recognition.start();
-      } catch (e) {
-        recognition.stop();
-      }
-    } else {
-      alert("Speech recognition is not supported in this browser window. Please use Chrome or Safari.");
-    }
-  };
-
-  const processCommand = (cmd: string) => {
+  const processCommand = useCallback((cmd: string) => {
     let respondMsg = currentLang.respond;
 
     if (cmd.includes('sos') || cmd.includes('emergency') || cmd.includes('danger') || cmd.includes('ఆపద') || cmd.includes('खतरा')) {
       onTriggerSOS();
       setActiveTab('emergency');
       respondMsg = "Activating Emergency S O S broadcast right now.";
-    } else if (cmd.includes('wellness') || cmd.includes('score') || cmd.includes('health') || cmd.includes('వైద్య') || cmd.includes('स्वास्थ्य')) {
-      setActiveTab('wellness');
+    } else if (cmd.includes('dashboard') || cmd.includes('wellness') || cmd.includes('score') || cmd.includes('health') || cmd.includes('వైద్య') || cmd.includes('स्वास्थ्य')) {
+      setActiveTab('dashboard');
+    } else if (cmd.includes('report') || cmd.includes('scan') || cmd.includes('lab')) {
+      setActiveTab('report_analyzer');
+    } else if (cmd.includes('nearby') || cmd.includes('hospital') || cmd.includes('pharmacy')) {
+      setActiveTab('nearby');
     } else if (cmd.includes('reminder') || cmd.includes('medicine') || cmd.includes('pill') || cmd.includes('మందులు') || cmd.includes('दवाई')) {
       setActiveTab('reminders');
     } else if (cmd.includes('diet') || cmd.includes('nutrition') || cmd.includes('food') || cmd.includes('ఆహారం') || cmd.includes('भोजन')) {
@@ -105,12 +62,66 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ activeTab, setActiveTab
     } else if (cmd.includes('symptom') || cmd.includes('checker') || cmd.includes('fever') || cmd.includes('లక్షణాలు') || cmd.includes('लक्षण')) {
       setActiveTab('chat_ai');
     } else {
-      respondMsg = langCode === 'en-US' 
+      respondMsg = langCode === 'en-US'
         ? "Command not recognized. Try saying: Switch to diet, start symptom checker, or call emergency SOS."
         : "आदेश समझ में नहीं आया। कृपया पुनः प्रयास करें।";
     }
 
     speakText(respondMsg);
+  }, [currentLang.respond, langCode, onTriggerSOS, setActiveTab, speakText]);
+
+  const processCommandRef = useRef(processCommand);
+  processCommandRef.current = processCommand;
+
+  useEffect(() => {
+    // Initialize speech recognition
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      const recObj = new SpeechRecognition();
+      recObj.continuous = false;
+      recObj.interimResults = false;
+      recObj.lang = langCode;
+
+      recObj.onstart = () => setListening(true);
+      recObj.onerror = () => setListening(false);
+      recObj.onend = () => setListening(false);
+
+      recObj.onresult = (event: any) => {
+        const text = event.results[0][0].transcript.toLowerCase();
+        setTranscript(text);
+        processCommandRef.current(text);
+      };
+
+      setRecognition(recObj);
+      return () => {
+        try { recObj.abort(); } catch { /* ignore cleanup abort errors */ }
+      };
+    }
+  }, [langCode]);
+
+  const handleToggleOpen = () => {
+    const nextState = !isOpen;
+    setIsOpen(nextState);
+    if (nextState) {
+      // Speak warm greeting
+      setTimeout(() => speakText(currentLang.greeting), 300);
+    } else if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  };
+
+  const startListening = () => {
+    if (recognition) {
+      setTranscript('');
+      recognition.lang = langCode;
+      try {
+        recognition.start();
+      } catch {
+        recognition.stop();
+      }
+    } else {
+      alert("Speech recognition is not supported in this browser window. Please use Chrome or Safari.");
+    }
   };
 
   return (
@@ -163,12 +174,17 @@ const VoiceAssistant: React.FC<VoiceAssistantProps> = ({ activeTab, setActiveTab
 
             {/* Microphone listening visualization */}
             <div className="flex flex-col items-center justify-center space-y-3">
-              <button
-                onClick={startListening}
-                className={`h-24 w-24 rounded-full flex items-center justify-center transition-all ${listening ? 'bg-rose-600 text-white animate-ping' : 'bg-indigo-600 text-white shadow-xl hover:scale-102'}`}
-              >
-                {listening ? <MicOff size={32} /> : <Mic size={32} />}
-              </button>
+              <div className="relative flex items-center justify-center">
+                {listening && (
+                  <span className="absolute h-24 w-24 rounded-full bg-rose-500/40 animate-ping" />
+                )}
+                <button
+                  onClick={startListening}
+                  className={`relative h-24 w-24 rounded-full flex items-center justify-center transition-all ${listening ? 'bg-rose-600 text-white shadow-xl shadow-rose-600/40' : 'bg-indigo-600 text-white shadow-xl hover:scale-102'}`}
+                >
+                  {listening ? <MicOff size={32} /> : <Mic size={32} />}
+                </button>
+              </div>
               <span className="text-xs font-bold text-indigo-400">
                 {listening ? 'Listening to speech...' : 'Tap Mic to Speak'}
               </span>

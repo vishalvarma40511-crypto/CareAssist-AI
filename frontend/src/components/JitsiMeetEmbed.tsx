@@ -17,23 +17,38 @@ declare global {
 const JitsiMeetEmbed: React.FC<JitsiMeetEmbedProps> = ({ room, userName, voiceOnly, onEnd }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<any>(null);
+  const onEndRef = useRef(onEnd);
+  onEndRef.current = onEnd;
 
   useEffect(() => {
+    let cancelled = false;
     const loadJitsiScript = (): Promise<void> => {
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         if (window.JitsiMeetExternalAPI) { resolve(); return; }
+        const existing = document.querySelector<HTMLScriptElement>('script[src="https://meet.jit.si/external_api.js"]');
+        if (existing) {
+          existing.addEventListener('load', () => resolve(), { once: true });
+          existing.addEventListener('error', () => reject(new Error('Failed to load Jitsi script')), { once: true });
+          return;
+        }
         const script = document.createElement('script');
         script.src = 'https://meet.jit.si/external_api.js';
         script.async = true;
         script.onload = () => resolve();
+        script.onerror = () => reject(new Error('Failed to load Jitsi script'));
         document.head.appendChild(script);
       });
     };
 
     const initJitsi = async () => {
-      await loadJitsiScript();
-      if (!containerRef.current || !window.JitsiMeetExternalAPI) return;
-      if (apiRef.current) { try { apiRef.current.dispose(); } catch (e) {} apiRef.current = null; }
+      try {
+        await loadJitsiScript();
+      } catch (err) {
+        console.error('Jitsi script load error:', err);
+        return;
+      }
+      if (cancelled || !containerRef.current || !window.JitsiMeetExternalAPI) return;
+      if (apiRef.current) { try { apiRef.current.dispose(); } catch { /* ignore */ } apiRef.current = null; }
 
       const options = {
         roomName: room,
@@ -65,8 +80,8 @@ const JitsiMeetEmbed: React.FC<JitsiMeetEmbedProps> = ({ room, userName, voiceOn
       try {
         apiRef.current = new window.JitsiMeetExternalAPI('meet.jit.si', options);
         apiRef.current.addEventListeners({
-          readyToClose: () => onEnd(),
-          videoConferenceLeft: () => onEnd(),
+          readyToClose: () => onEndRef.current(),
+          videoConferenceLeft: () => onEndRef.current(),
         });
       } catch (err) {
         console.error('Jitsi API initialization failed:', err);
@@ -75,13 +90,14 @@ const JitsiMeetEmbed: React.FC<JitsiMeetEmbedProps> = ({ room, userName, voiceOn
 
     initJitsi();
     return () => {
-      if (apiRef.current) { try { apiRef.current.dispose(); } catch (e) {} apiRef.current = null; }
+      cancelled = true;
+      if (apiRef.current) { try { apiRef.current.dispose(); } catch { /* ignore */ } apiRef.current = null; }
     };
   }, [room, userName, voiceOnly]);
 
   const handleEndCall = () => {
-    if (apiRef.current) { try { apiRef.current.executeCommand('hangup'); } catch (e) {} }
-    onEnd();
+    if (apiRef.current) { try { apiRef.current.executeCommand('hangup'); } catch { /* ignore */ } }
+    onEndRef.current();
   };
 
   return (

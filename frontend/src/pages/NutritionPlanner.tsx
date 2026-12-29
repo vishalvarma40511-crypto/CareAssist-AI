@@ -3,40 +3,108 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { Salad, CheckCircle, AlertTriangle, ShieldCheck, RefreshCw, HelpCircle, Droplet } from 'lucide-react';
 
+function getOfflineNutritionFallback(lang: string) {
+  if (lang === 'te') {
+    return {
+      foodsToEat: ["ఆకుకూరలు (పాలకూర, తోటకూర)", "తాజా పండ్లు (యాపిల్స్, బొప్పాయి)", "తృణధాన్యాలు (రాగులు, జొన్నలు)", "ప్రోటీన్ ఆహారాలు (పప్పులు, పాలు, గుడ్లు)"],
+      foodsToAvoid: ["నూనెలో వేయించిన ఫాస్ట్ ఫుడ్స్", "ఎక్కువ ఉప్పు మరియు నిల్వ పచ్చళ్ళు", "కృత్రిమ తీపి పానీయాలు మరియు కూల్ డ్రింక్స్"],
+      dailyWaterGoal: "3.0 లీటర్లు",
+      recommendedFruits: ["బొప్పాయి", "యాపిల్", "జామకాయ", "నారింజ"],
+      recommendedVegetables: ["సొరకాయ", "బెండకాయ", "క్యారెట్", "బీరకాయ"],
+      proteinSources: ["కందిపప్పు, పెసరపప్పు", "పాలు మరియు పనీర్", "ఉడకబెట్టిన గుడ్లు"],
+      essentialVitamins: ["విటమిన్ సి (రోగనిరోధక శక్తి పెంచడానికి)", "విటమిన్ డి (ఎముకల బలం కోసం)", "ఐరన్ మరియు కాల్షియం"],
+      recoveryDietPlan: "ఉదయం: రాగి జావ లేదా ఇడ్లీ. మధ్యాహ్నం: గోధుమ రొట్టె లేదా బ్రౌన్ రైస్ తో పప్పు మరియు కూర. రాత్రి: తేలికపాటి భోజనం (కిచిడీ) మరియు ఒక గ్లాసు పాలు."
+    };
+  }
+  if (lang === 'hi') {
+    return {
+      foodsToEat: ["हरी पत्तेदार सब्जियां (पालक, बथुआ)", "ताजे फल (सेब, पपीता)", "साबुत अनाज (रागी, बाजरा)", "प्रोटीन युक्त आहार (दालें, दूध, अंडे)"],
+      foodsToAvoid: ["तले हुए और मसालेदार जंक फूड", "अत्यधिक नमक और अचार", "कृत्रिम मीठे पेय और कोल्ड ड्रिंक्स"],
+      dailyWaterGoal: "3.0 लीटर",
+      recommendedFruits: ["पपीता", "सेब", "अमरूद", "संतरा"],
+      recommendedVegetables: ["लौकी", "भिंडी", "गाजर", "तोरई"],
+      proteinSources: ["अरहर और मूंग की दाल", "दूध और पनीर", "उबले हुए अंडे"],
+      essentialVitamins: ["विटामिन सी (प्रतिरोधक क्षमता बढ़ाने के लिए)", "विटामिन डी (हड्डियों के लिए)", "आयरन और कैल्शियम"],
+      recoveryDietPlan: "सुबह: रागी का दलिया या इडली। दोपहर: गेहूं की रोटी या दलिया के साथ हरी सब्जी और दाल। रात: हल्का भोजन (खिचड़ी) और एक गिलास गुनगुना दूध।"
+    };
+  }
+  return {
+    foodsToEat: ["Leafy green vegetables (spinach, kale)", "Lean proteins (grilled chicken, lentils)", "Whole grains (oats, brown rice)"],
+    foodsToAvoid: ["Processed sugar foods", "Excess sodium / canned snacks", "Trans-fats"],
+    dailyWaterGoal: "3.0 Litres",
+    recommendedFruits: ["Apples", "Oranges", "Berries"],
+    recommendedVegetables: ["Broccoli", "Carrots", "Spinach"],
+    proteinSources: ["Tofu", "Egg whites", "Legumes"],
+    essentialVitamins: ["Vitamin C (immune recovery)", "Vitamin D", "B-Complex"],
+    recoveryDietPlan: "Focus on a balanced, easy-to-digest diet with fresh vegetables, whole grains, lean protein, and adequate hydration."
+  };
+}
+
 const NutritionPlanner: React.FC = () => {
-  const { token, apiBase, user } = useAuth();
+  const { token, apiBase } = useAuth();
   const { language } = useLanguage();
 
   const [nutritionData, setNutritionData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const handleGeneratePlan = async () => {
     setLoading(true);
     setError(null);
+    setNotice(null);
     setNutritionData(null);
 
+    const requestPlan = async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 18000);
+      try {
+        return await fetch(`${apiBase}/ai/nutrition-plan`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({ language }),
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     try {
-      const res = await fetch(`${apiBase}/ai/nutrition-plan`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ language })
-      });
-
-      const data = await res.json();
-      setLoading(false);
-
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to generate personalized diet plan');
+      let res: Response;
+      try {
+        res = await requestPlan();
+      } catch {
+        // Retry once on transient connection failure
+        res = await requestPlan();
       }
 
+      if (res.status === 401 || res.status === 403) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Session expired. Please log out and sign in again.');
+      }
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Server error (${res.status})`);
+      }
+
+      const data = await res.json();
       setNutritionData(data);
     } catch (err: any) {
+      const msg = err?.name === 'AbortError' ? 'Request timed out' : (err?.message || 'Failed to fetch');
+      if (msg.includes('Session expired') || msg.includes('Access token') || msg.includes('Invalid')) {
+        setError(msg);
+      } else {
+        // Provide offline personalized nutrition guidance instead of leaving user blocked on "Failed to fetch"
+        setNotice(`Backend server (${apiBase}) could not be reached (${msg}). Showing local nutrition guidance.`);
+        setNutritionData(getOfflineNutritionFallback(language));
+      }
+    } finally {
       setLoading(false);
-      setError(err.message);
     }
   };
 
@@ -65,10 +133,16 @@ const NutritionPlanner: React.FC = () => {
         </button>
       </div>
 
-      {/* Error alert */}
+      {/* Error / Offline Notice alerts */}
       {error && (
         <div className="rounded-2xl bg-red-50 p-4 text-xs font-semibold text-red-600 dark:bg-red-950/30 dark:text-red-400 border border-red-200 dark:border-red-900">
           <span>{error}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div className="rounded-2xl bg-amber-50 p-3.5 text-xs font-semibold text-amber-700 dark:bg-amber-950/30 dark:text-amber-300 border border-amber-200 dark:border-amber-900">
+          <span>{notice}</span>
         </div>
       )}
 
@@ -86,7 +160,7 @@ const NutritionPlanner: React.FC = () => {
                   <CheckCircle className="h-4 w-4 text-green-500" /> Foods to Incorporate
                 </h4>
                 <ul className="space-y-2">
-                  {nutritionData.foodsToEat?.map((food: string, i: number) => (
+                  {(nutritionData.foodsToEat || []).map((food: string, i: number) => (
                     <li key={i} className="text-xs text-secondary leading-relaxed flex items-start gap-1.5">
                       <span className="h-1 w-1 bg-green-500 rounded-full shrink-0 mt-2"></span>
                       <span>{food}</span>
@@ -100,7 +174,7 @@ const NutritionPlanner: React.FC = () => {
                   <AlertTriangle className="h-4 w-4 text-red-500" /> Foods to Avoid
                 </h4>
                 <ul className="space-y-2">
-                  {nutritionData.foodsToAvoid?.map((food: string, i: number) => (
+                  {(nutritionData.foodsToAvoid || []).map((food: string, i: number) => (
                     <li key={i} className="text-xs text-secondary leading-relaxed flex items-start gap-1.5">
                       <span className="h-1 w-1 bg-red-500 rounded-full shrink-0 mt-2"></span>
                       <span>{food}</span>

@@ -38,20 +38,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const isLocalHost =
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname === '::1' ||
+    /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname);
+
   const apiBase = import.meta.env.VITE_API_BASE_URL || (
-    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-      ? 'http://localhost:5000/api'
+    isLocalHost
+      ? `http://${window.location.hostname === '::1' ? 'localhost' : window.location.hostname}:5000/api`
       : `${window.location.origin.replace('careassist-frontend', 'careassist-backend').replace('-frontend', '-backend')}/api`
   );
 
   useEffect(() => {
-    // Load from storage
+    // Load from storage safely
     const storedToken = localStorage.getItem('careassist_token');
     const storedUser = localStorage.getItem('careassist_user');
-    
+
     if (storedToken && storedUser) {
-      setToken(storedToken);
-      setUser(JSON.parse(storedUser));
+      try {
+        const parsed = JSON.parse(storedUser);
+        setToken(storedToken);
+        setUser(parsed);
+      } catch {
+        localStorage.removeItem('careassist_token');
+        localStorage.removeItem('careassist_user');
+      }
     }
     setIsLoading(false);
   }, []);

@@ -17,7 +17,7 @@ const prescriptionSchema = z.object({
     dosage: z.string().min(1),
     frequency: z.string().min(1),
     instruction: z.string().optional()
-  })),
+  })).min(1),
   notes: z.string().optional()
 });
 
@@ -59,7 +59,7 @@ router.put('/appointments/:id', async (req: AuthenticatedRequest, res: Response)
     if (result.rows.length === 0) return res.status(404).json({ error: 'Appointment not found' });
     res.json(result.rows[0]);
   } catch (error: any) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors });
+    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     res.status(500).json({ error: 'Failed to update appointment status' });
   }
 });
@@ -132,7 +132,7 @@ router.post('/prescriptions', async (req: AuthenticatedRequest, res: Response) =
 
     res.status(201).json(result.rows[0]);
   } catch (error: any) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors });
+    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     console.error('Prescription create error:', error);
     res.status(500).json({ error: 'Failed to create digital prescription' });
   }
@@ -171,13 +171,13 @@ router.post('/messages', async (req: AuthenticatedRequest, res: Response) => {
     );
     res.status(201).json(result.rows[0]);
   } catch (error: any) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors });
+    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     res.status(500).json({ error: 'Failed to send message' });
   }
 });
 
-// GET /api/doctor/messages/:appointmentId — fetch message history
-router.get('/messages/:appointmentId', async (req: AuthenticatedRequest, res: Response) => {
+// GET /api/doctor/appointments/:appointmentId/messages — fetch message history
+router.get('/appointments/:appointmentId/messages', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { appointmentId } = req.params;
     const doctorId = req.user?.id;

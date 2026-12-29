@@ -68,7 +68,10 @@ const Register: React.FC = () => {
       const data = await res.json();
 
       if (!res.ok) {
-        const errMsg = data.details ? `${data.error} (${data.details})` : (data.error ? (typeof data.error === 'string' ? data.error : JSON.stringify(data.error)) : 'Registration failed');
+        const baseErr = Array.isArray(data.error)
+          ? data.error.map((item: any) => item.message || String(item)).join(', ')
+          : (typeof data.error === 'string' ? data.error : JSON.stringify(data.error));
+        const errMsg = data.details ? `${baseErr || 'Registration failed'} (${data.details})` : (baseErr || 'Registration failed');
         throw new Error(errMsg);
       }
 
@@ -76,6 +79,7 @@ const Register: React.FC = () => {
       navigate('/login');
     } catch (err: any) {
       setError(err.message);
+    } finally {
       setLoading(false);
     }
   };
@@ -205,6 +209,7 @@ const Register: React.FC = () => {
                 <input
                   type="password"
                   required
+                  minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="block w-full rounded-xl border border-slate-200 bg-white/50 pl-10 pr-4 py-2.5 text-sm focus:border-brand-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950/40"
@@ -225,6 +230,8 @@ const Register: React.FC = () => {
                   </label>
                   <input
                     type="number"
+                    min={1}
+                    max={120}
                     value={age}
                     onChange={(e) => setAge(e.target.value)}
                     className="block w-full rounded-xl border border-slate-200 bg-white/50 px-4 py-2.5 text-sm focus:border-brand-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950/40"
@@ -253,6 +260,8 @@ const Register: React.FC = () => {
                   </label>
                   <input
                     type="number"
+                    min={1}
+                    step="any"
                     value={height}
                     onChange={(e) => setHeight(e.target.value)}
                     className="block w-full rounded-xl border border-slate-200 bg-white/50 px-4 py-2.5 text-sm focus:border-brand-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950/40"
@@ -265,6 +274,8 @@ const Register: React.FC = () => {
                   </label>
                   <input
                     type="number"
+                    min={1}
+                    step="any"
                     value={weight}
                     onChange={(e) => setWeight(e.target.value)}
                     className="block w-full rounded-xl border border-slate-200 bg-white/50 px-4 py-2.5 text-sm focus:border-brand-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950/40"
@@ -344,6 +355,8 @@ const Register: React.FC = () => {
                     </span>
                     <input
                       type="number"
+                      min={0}
+                      step="any"
                       value={consultationFee}
                       onChange={(e) => setConsultationFee(e.target.value)}
                       className="block w-full rounded-xl border border-slate-200 bg-white/50 pl-10 pr-4 py-2.5 text-sm focus:border-brand-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950/40"

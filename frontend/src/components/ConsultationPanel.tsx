@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { Send, Video, MessageSquare, X, Wifi, WifiOff, Phone, PhoneOff, Mic, MicOff, Camera, CameraOff } from 'lucide-react';
+import { Send, Video, MessageSquare, X, Wifi, WifiOff, Phone } from 'lucide-react';
 import JitsiMeetEmbed from './JitsiMeetEmbed';
 
 interface Message {
@@ -21,7 +21,7 @@ interface ConsultationPanelProps {
 }
 
 const SOCKET_URL = (apiBase: string) =>
-  apiBase.replace('/api', '').replace(/\/$/, '');
+  apiBase.replace(/\/api\/?$/, '').replace(/\/$/, '');
 
 const ConsultationPanel: React.FC<ConsultationPanelProps> = ({
   appointment,

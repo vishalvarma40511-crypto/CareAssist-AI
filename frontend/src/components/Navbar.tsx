@@ -1,17 +1,17 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { useLanguage, LanguageCode } from '../context/LanguageContext';
-import { useTheme, ThemeType } from '../context/ThemeContext';
+import { useLanguage } from '../context/LanguageContext';
+import { useTheme } from '../context/ThemeContext';
 import { 
   HeartPulse, LogOut, Sun, Moon, Eye, 
   ZoomIn, ZoomOut, Languages, LayoutDashboard,
-  ShieldAlert, Activity, Pill, Salad
+  Pill, Salad
 } from 'lucide-react';
 
 const Navbar: React.FC = () => {
   const { user, logout } = useAuth();
-  const { language, setLanguage, t } = useLanguage();
+  const { setLanguage, t } = useLanguage();
   const { theme, setTheme, fontScale, setFontScale } = useTheme();
   const navigate = useNavigate();
 
@@ -28,9 +28,9 @@ const Navbar: React.FC = () => {
 
   const handleZoom = (direction: 'in' | 'out') => {
     if (direction === 'in' && fontScale < 1.4) {
-      setFontScale(fontScale + 0.15);
+      setFontScale(Math.min(1.45, Math.round((fontScale + 0.15) * 100) / 100));
     } else if (direction === 'out' && fontScale > 0.85) {
-      setFontScale(fontScale - 0.15);
+      setFontScale(Math.max(0.85, Math.round((fontScale - 0.15) * 100) / 100));
     }
   };
 

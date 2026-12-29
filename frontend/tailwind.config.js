@@ -16,10 +16,27 @@ export default {
           400: '#38bdf8',
           500: '#0ea5e9',
           600: '#0284c7',
+          650: '#0376b4',
           700: '#0369a1',
           800: '#075985',
           900: '#0c4a6e',
         },
+        slate: {
+          150: '#eaeff5',
+          350: '#b0bccb',
+          850: '#172033',
+          905: '#0a101f',
+        },
+      },
+      spacing: {
+        '4.5': '1.125rem',
+      },
+      scale: {
+        '102': '1.02',
+      },
+      animation: {
+        'spin-slow': 'spin 3s linear infinite',
+        'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
       },
     },
   },

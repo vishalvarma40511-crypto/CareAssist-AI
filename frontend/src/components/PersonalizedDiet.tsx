@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Apple, Plus, Sparkles, Check, Info, Award } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Apple, Sparkles } from 'lucide-react';
 
 interface PersonalizedDietProps {
   apiBase: string;
@@ -14,11 +14,8 @@ const PersonalizedDiet: React.FC<PersonalizedDietProps> = ({ apiBase, token }) =
   const [activePlan, setActivePlan] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    fetchActiveDietPlan();
-  }, []);
-
-  const fetchActiveDietPlan = async () => {
+  const fetchActiveDietPlan = useCallback(async () => {
+    if (!token) return;
     try {
       const res = await fetch(`${apiBase}/patient/diet`, {
         headers: { 'Authorization': `Bearer ${token}` }
@@ -30,7 +27,11 @@ const PersonalizedDiet: React.FC<PersonalizedDietProps> = ({ apiBase, token }) =
     } catch (e) {
       console.error(e);
     }
-  };
+  }, [apiBase, token]);
+
+  useEffect(() => {
+    fetchActiveDietPlan();
+  }, [fetchActiveDietPlan]);
 
   const generateDietPlan = async () => {
     setLoading(true);
@@ -76,20 +77,25 @@ const PersonalizedDiet: React.FC<PersonalizedDietProps> = ({ apiBase, token }) =
       const data = await res.json();
       if (res.ok) {
         setActivePlan(data);
+      } else {
+        throw new Error(data.error || 'Failed to save diet plan');
       }
     } catch (err) {
       console.error(err);
-      alert('Failed to connect to Gemini AI. Running offline cache simulation.');
+      alert('Failed to generate or save meal plan. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
   const getMacroPercentage = (macro: number, total: number) => {
-    return Math.round((macro / total) * 100);
+    if (!total || total <= 0) return 0;
+    return Math.round(((macro || 0) / total) * 100);
   };
 
-  const macroTotal = activePlan ? activePlan.protein + activePlan.carbs + activePlan.fat : 1;
+  const macroTotal = activePlan
+    ? (Number(activePlan.protein) || 0) + (Number(activePlan.carbs) || 0) + (Number(activePlan.fat) || 0)
+    : 1;
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">

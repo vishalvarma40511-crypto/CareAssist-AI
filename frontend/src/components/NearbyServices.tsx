@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { MapPin, Navigation, Star, Phone, Clock, Search, Loader2, AlertCircle, Building2, Pill, FlaskConical, Droplets, Stethoscope, RefreshCw } from 'lucide-react';
+import { MapPin, Navigation, Phone, Search, Loader2, AlertCircle, Building2, Pill, FlaskConical, Droplets, Stethoscope, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 interface Place {
@@ -40,22 +40,20 @@ function formatDist(m: number): string {
   return `${(m / 1000).toFixed(1)} km`;
 }
 
-async function fetchPlaces(lat: number, lon: number, category: Category, apiBase: string, token: string, radiusM = 5000): Promise<Place[]> {
-  const url = `${apiBase}/patient/nearby-places?lat=${lat}&lon=${lon}&category=${category}&radius=${radiusM}`;
+const CATEGORY_TERMS: Record<Category, string> = {
+  hospitals: 'hospital',
+  clinics: 'clinic',
+  pharmacies: 'pharmacy',
+  diagnostic_centers: 'diagnostic laboratory',
+  blood_banks: 'blood bank',
+};
 
-  const res = await fetch(url, {
-    headers: {
-      'Authorization': `Bearer ${token}`
-    }
-  });
-  if (!res.ok) throw new Error('Failed to fetch from Overpass API proxy');
-  const data = await res.json();
-
-  const places: Place[] = (data.elements || [])
+function mapOsmElementsToPlaces(elements: any[], lat: number, lon: number, category: Category): Place[] {
+  return (elements || [])
     .map((el: any) => {
       const elLat = el.lat ?? el.center?.lat;
       const elLon = el.lon ?? el.center?.lon;
-      if (!elLat || !elLon) return null;
+      if (typeof elLat !== 'number' || typeof elLon !== 'number') return null;
       const dist = haversineKm(lat, lon, elLat, elLon);
       const name = el.tags?.name || el.tags?.['name:en'] || 'Unnamed Facility';
       const addr = [
@@ -76,14 +74,112 @@ async function fetchPlaces(lat: number, lon: number, category: Category, apiBase
         openNow: el.tags?.opening_hours === '24/7' ? true : undefined,
       } as Place;
     })
-    .filter(Boolean)
-    .sort((a: Place, b: Place) => a.distance - b.distance)
+    .filter((p): p is Place => Boolean(p))
+    .sort((a, b) => a.distance - b.distance)
     .slice(0, 15);
-
-  return places;
 }
 
-const NearbyServices: React.FC = () => {
+async function fetchPlacesDirectBrowser(lat: number, lon: number, category: Category, radiusM: number): Promise<Place[]> {
+  const term = CATEGORY_TERMS[category] || 'hospital';
+
+  // Browser Fallback 1: Photon OSM Search
+  try {
+    const photonRes = await fetch(
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(term)}&lat=${lat}&lon=${lon}&limit=20`
+    );
+    if (photonRes.ok) {
+      const photonData = await photonRes.json();
+      const elements = (photonData?.features || []).map((feat: any, idx: number) => {
+        const [fLon, fLat] = feat?.geometry?.coordinates || [];
+        const props = feat?.properties || {};
+        return {
+          id: props.osm_id || idx + 1,
+          lat: fLat,
+          lon: fLon,
+          tags: {
+            name: props.name || term,
+            amenity: category,
+            'addr:housenumber': props.housenumber,
+            'addr:street': props.street,
+            'addr:city': props.city || props.county || props.state,
+          }
+        };
+      });
+      const mapped = mapOsmElementsToPlaces(elements, lat, lon, category).filter(p => p.distance <= radiusM * 3);
+      if (mapped.length > 0) return mapped;
+    }
+  } catch { /* try next fallback */ }
+
+  // Browser Fallback 2: Nominatim bounded search
+  try {
+    const latDelta = radiusM / 111000;
+    const lonDelta = radiusM / (111000 * Math.max(Math.cos((lat * Math.PI) / 180), 0.2));
+    const viewbox = `${lon - lonDelta},${lat + latDelta},${lon + lonDelta},${lat - latDelta}`;
+    const nomRes = await fetch(
+      `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(term)}&format=jsonv2&addressdetails=1&extratags=1&limit=20&bounded=1&viewbox=${encodeURIComponent(viewbox)}`,
+      { headers: { 'Accept-Language': 'en' } }
+    );
+    if (nomRes.ok) {
+      const nomData = await nomRes.json();
+      if (Array.isArray(nomData) && nomData.length > 0) {
+        const elements = nomData.map((item: any, idx: number) => ({
+          id: item.place_id || idx + 1,
+          lat: parseFloat(item.lat),
+          lon: parseFloat(item.lon),
+          tags: {
+            name: item.name || item.display_name?.split(',')[0] || term,
+            amenity: category,
+            phone: item.extratags?.phone || item.extratags?.['contact:phone'],
+            opening_hours: item.extratags?.opening_hours,
+            'addr:street': item.address?.road,
+            'addr:city': item.address?.city || item.address?.town || item.address?.suburb,
+            'addr:full': item.display_name
+          }
+        }));
+        const mapped = mapOsmElementsToPlaces(elements, lat, lon, category);
+        if (mapped.length > 0) return mapped;
+      }
+    }
+  } catch { /* try Overpass direct */ }
+
+  // Browser Fallback 3: Overpass direct
+  const tag = CATEGORIES.find(c => c.val === category)?.overpassTag || 'amenity=hospital';
+  const [key, val] = tag.split('=');
+  const q = `[out:json][timeout:10];(node["${key}"="${val}"](around:${radiusM},${lat},${lon});way["${key}"="${val}"](around:${radiusM},${lat},${lon}););out center tags;`;
+  const ovRes = await fetch(`https://overpass-api.de/api/interpreter?data=${encodeURIComponent(q)}`);
+  if (ovRes.ok) {
+    const ovData = await ovRes.json();
+    return mapOsmElementsToPlaces(ovData.elements || [], lat, lon, category);
+  }
+
+  throw new Error('All map search providers unavailable');
+}
+
+async function fetchPlaces(lat: number, lon: number, category: Category, apiBase: string, token: string, radiusM = 5000): Promise<Place[]> {
+  const url = `${apiBase}/patient/nearby-places?lat=${lat}&lon=${lon}&category=${category}&radius=${radiusM}`;
+
+  try {
+    const res = await fetch(url, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const places = mapOsmElementsToPlaces(data.elements || [], lat, lon, category);
+      if (places.length > 0) return places;
+    }
+  } catch {
+    // Fall through to browser-side OSM fallbacks
+  }
+
+  return fetchPlacesDirectBrowser(lat, lon, category, radiusM);
+}
+
+interface NearbyServicesProps {
+  autoLocate?: boolean;
+  onAutoLocateConsumed?: () => void;
+}
+
+const NearbyServices: React.FC<NearbyServicesProps> = ({ autoLocate = false, onAutoLocateConsumed }) => {
   const { apiBase, token } = useAuth();
   const [locationState, setLocationState] = useState<'idle' | 'requesting' | 'granted' | 'denied'>('idle');
   const [userLat, setUserLat] = useState<number | null>(null);
@@ -112,7 +208,7 @@ const NearbyServices: React.FC = () => {
     }
   };
 
-  const requestLocation = () => {
+  const requestLocation = useCallback(() => {
     setLocationState('requesting');
     setError(null);
     if (!navigator.geolocation) {
@@ -138,7 +234,17 @@ const NearbyServices: React.FC = () => {
       },
       { enableHighAccuracy: true, timeout: 10000 }
     );
-  };
+  }, []);
+
+  useEffect(() => {
+    if (autoLocate) {
+      setCategory('hospitals');
+      if (locationState === 'idle' || locationState === 'denied') {
+        requestLocation();
+      }
+      onAutoLocateConsumed?.();
+    }
+  }, [autoLocate, locationState, onAutoLocateConsumed, requestLocation]);
 
   const loadPlaces = useCallback(async () => {
     if (userLat === null || userLon === null) return;
@@ -152,7 +258,7 @@ const NearbyServices: React.FC = () => {
         setError(`No ${category.replace('_', ' ')} found within 5 km. Try expanding your search.`);
       }
       setPlaces(results);
-    } catch (e: any) {
+    } catch {
       setError('Failed to load nearby places. Please check your connection and try again.');
     } finally {
       setLoading(false);
@@ -171,10 +277,11 @@ const NearbyServices: React.FC = () => {
   );
 
   const mapPlace = selectedPlace || (filtered.length > 0 ? filtered[0] : null);
+  const categoryKeyword = CATEGORY_TERMS[category] || 'hospitals';
   const mapSrc = mapPlace
     ? `https://maps.google.com/maps?q=${mapPlace.lat},${mapPlace.lon}&z=15&output=embed`
     : userLat && userLon
-    ? `https://maps.google.com/maps?q=${userLat},${userLon}&z=14&output=embed`
+    ? `https://maps.google.com/maps?q=${encodeURIComponent(categoryKeyword)}+near+${userLat},${userLon}&z=14&output=embed`
     : null;
 
   return (
@@ -306,9 +413,21 @@ const NearbyServices: React.FC = () => {
                 <div className="glass-panel rounded-3xl p-6 text-center border border-amber-500/20">
                   <AlertCircle size={24} className="text-amber-400 mx-auto mb-2" />
                   <p className="text-slate-400 text-sm">{error}</p>
-                  <button onClick={loadPlaces} className="mt-3 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">
-                    Retry
-                  </button>
+                  <div className="mt-3 flex items-center justify-center gap-2 flex-wrap">
+                    <button onClick={loadPlaces} className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold">
+                      Retry
+                    </button>
+                    {userLat && userLon && (
+                      <a
+                        href={`https://www.google.com/maps/search/${encodeURIComponent(categoryKeyword)}/@${userLat},${userLon},14z`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-primary hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        Open in Google Maps
+                      </a>
+                    )}
+                  </div>
                 </div>
               )}
 

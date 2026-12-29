@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { 
-  Users, UserCheck, ShieldAlert, Award, 
+  Users, UserCheck, ShieldAlert, 
   Trash2, CheckCircle, Database, Server, RefreshCcw 
 } from 'lucide-react';
 
@@ -16,11 +16,8 @@ const AdminDashboard: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'users' | 'doctors' | 'logs'>('users');
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    fetchData();
-  }, [token]);
-
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
+    if (!token) return;
     setLoading(true);
     try {
       // 1. Fetch Users
@@ -42,13 +39,16 @@ const AdminDashboard: React.FC = () => {
       const analRes = await fetch(`${apiBase}/admin/analytics`, { headers: { 'Authorization': `Bearer ${token}` } });
       const analData = await analRes.json();
       if (analRes.ok) setAnalytics(analData);
-
-      setLoading(false);
     } catch (err) {
-      setLoading(false);
       console.error(err);
+    } finally {
+      setLoading(false);
     }
-  };
+  }, [apiBase, token]);
+
+  useEffect(() => {
+    fetchData();
+  }, [fetchData]);
 
   const handleDeleteUser = async (userId: string) => {
     if (!confirm("Are you sure you want to permanently delete this user?")) return;
@@ -115,6 +115,11 @@ const AdminDashboard: React.FC = () => {
             <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Analytics Status</span>
             <h3 className="text-xs font-bold text-green-500 flex items-center gap-1 mt-1">
               <CheckCircle className="h-4 w-4" /> Running OK
+              {analytics?.appointments && (
+                <span className="text-slate-400 font-normal ml-1">
+                  ({analytics.appointments.reduce((sum: number, a: any) => sum + Number(a.count || a['COUNT(*)'] || 0), 0)} visits)
+                </span>
+              )}
             </h3>
           </div>
           <Server className="h-8 w-8 text-green-500 opacity-20" />

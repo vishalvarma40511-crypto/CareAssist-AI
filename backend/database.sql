@@ -4,6 +4,8 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- Drop tables if they exist
+DROP TABLE IF EXISTS diet_plans CASCADE;
+DROP TABLE IF EXISTS daily_wellness CASCADE;
 DROP TABLE IF EXISTS system_logs CASCADE;
 DROP TABLE IF EXISTS messages CASCADE;
 DROP TABLE IF EXISTS health_records CASCADE;
@@ -28,6 +30,10 @@ CREATE TABLE users (
     height DECIMAL(5,2), -- in cm
     weight DECIMAL(5,2), -- in kg
     pregnancy_status BOOLEAN DEFAULT FALSE,
+    blood_group VARCHAR(10),
+    allergies TEXT,
+    medical_history TEXT,
+    emergency_contacts TEXT,
     is_verified BOOLEAN DEFAULT FALSE,
     otp_code VARCHAR(6),
     otp_expires_at TIMESTAMP,
@@ -140,6 +146,44 @@ CREATE TABLE system_logs (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Daily Wellness Table
+CREATE TABLE daily_wellness (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    patient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    date VARCHAR(100) NOT NULL,
+    sleep_hours REAL,
+    mood VARCHAR(100),
+    stress_level VARCHAR(100),
+    water_intake REAL,
+    exercise_mins INTEGER,
+    weight REAL,
+    energy_level INTEGER,
+    pain_level INTEGER,
+    temperature REAL,
+    blood_pressure VARCHAR(100),
+    sugar_level REAL,
+    health_score INTEGER,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(patient_id, date)
+);
+
+-- Diet Plans Table
+CREATE TABLE diet_plans (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    patient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    breakfast TEXT,
+    lunch TEXT,
+    dinner TEXT,
+    snacks TEXT,
+    calories REAL,
+    protein REAL,
+    carbs REAL,
+    fat REAL,
+    water_intake REAL,
+    goals TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Indexes for performance and quick searches
 CREATE INDEX idx_users_email ON users(email);
 CREATE INDEX idx_appointments_patient ON appointments(patient_id);
@@ -152,11 +196,11 @@ CREATE INDEX idx_messages_appointment ON messages(appointment_id);
 CREATE INDEX idx_system_logs_action ON system_logs(action);
 
 -- Insert dummy admin and doctors for easy local testing
--- Passwords are hashed for "password123" ($2a$10$95XvNClKjK.Y7e6x2fB6z.kFf8Nq7tQZ4dlyX31/Z3Kk9g.p3722e)
+-- Passwords are hashed for "password123" ($2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK)
 INSERT INTO users (id, email, password_hash, role, name, is_verified) VALUES
-('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'admin@careassist.ai', '$2a$10$95XvNClKjK.Y7e6x2fB6z.kFf8Nq7tQZ4dlyX31/Z3Kk9g.p3722e', 'admin', 'System Admin', true),
-('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12', 'doctor1@careassist.ai', '$2a$10$95XvNClKjK.Y7e6x2fB6z.kFf8Nq7tQZ4dlyX31/Z3Kk9g.p3722e', 'doctor', 'Dr. Sarah Connor', true),
-('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13', 'doctor2@careassist.ai', '$2a$10$95XvNClKjK.Y7e6x2fB6z.kFf8Nq7tQZ4dlyX31/Z3Kk9g.p3722e', 'doctor', 'Dr. John Watson', true);
+('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'admin@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'admin', 'System Admin', true),
+('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12', 'doctor1@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'doctor', 'Dr. Sarah Connor', true),
+('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13', 'doctor2@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'doctor', 'Dr. John Watson', true);
 
 INSERT INTO doctor_profiles (user_id, specialty, license_number, bio, clinic_address, consultation_fee, is_verified) VALUES
 ('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12', 'Cardiology', 'MD-992384-US', 'Experienced cardiologist specializing in heart diseases and preventative health care.', '102 Heart Health Ave, Boston, MA', 150.00, true),

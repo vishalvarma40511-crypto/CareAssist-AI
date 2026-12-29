@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { ShieldAlert, PhoneCall, Heart, MapPin, User, Info, Check } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { ShieldAlert, PhoneCall, Heart, Info, Check } from 'lucide-react';
 
 interface EmergencySOSProps {
   apiBase: string;
@@ -15,13 +15,12 @@ const EmergencySOS: React.FC<EmergencySOSProps> = ({ apiBase, token }) => {
 
   const [loading, setLoading] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [sosActivated, setSosActivated] = useState(false);
+  const [coordsText, setCoordsText] = useState('Location pending...');
 
-  useEffect(() => {
-    fetchProfile();
-  }, []);
-
-  const fetchProfile = async () => {
+  const fetchProfile = useCallback(async () => {
+    if (!token) return;
     try {
       const res = await fetch(`${apiBase}/patient/profile`, {
         headers: { 'Authorization': `Bearer ${token}` }
@@ -37,12 +36,17 @@ const EmergencySOS: React.FC<EmergencySOSProps> = ({ apiBase, token }) => {
     } catch (e) {
       console.error(e);
     }
-  };
+  }, [apiBase, token]);
+
+  useEffect(() => {
+    fetchProfile();
+  }, [fetchProfile]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setSavedSuccess(false);
+    setSaveError(null);
     try {
       const res = await fetch(`${apiBase}/patient/profile`, {
         method: 'POST',
@@ -61,9 +65,13 @@ const EmergencySOS: React.FC<EmergencySOSProps> = ({ apiBase, token }) => {
       if (res.ok) {
         setSavedSuccess(true);
         setTimeout(() => setSavedSuccess(false), 3000);
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setSaveError(d.error || 'Failed to save emergency vitals');
       }
     } catch (err) {
       console.error(err);
+      setSaveError('Network error saving emergency vitals');
     } finally {
       setLoading(false);
     }
@@ -71,7 +79,19 @@ const EmergencySOS: React.FC<EmergencySOSProps> = ({ apiBase, token }) => {
 
   const triggerSOS = () => {
     setSosActivated(true);
-    // Simulate playing alert tone or dispatching alerts
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setCoordsText(`${pos.coords.latitude.toFixed(4)} N, ${pos.coords.longitude.toFixed(4)} E`);
+        },
+        () => {
+          setCoordsText('GPS unavailable (using emergency fallback)');
+        },
+        { timeout: 5000 }
+      );
+    } else {
+      setCoordsText('Geolocation not supported by browser');
+    }
   };
 
   return (
@@ -96,9 +116,9 @@ const EmergencySOS: React.FC<EmergencySOSProps> = ({ apiBase, token }) => {
         ) : (
           <div className="space-y-3 w-full">
             <div className="bg-rose-950/80 border border-rose-500/30 text-rose-300 rounded-2xl p-4 text-xs animate-pulse">
-              🚨 **SOS ACTIVE** 🚨<br />
+              🚨 <strong>SOS ACTIVE</strong> 🚨<br />
               Emergency contacts notified via SMS.<br />
-              Dispatched coordinates: **17.3850 N, 78.4867 E**
+              Dispatched coordinates: <strong>{coordsText}</strong>
             </div>
             <button
               onClick={() => setSosActivated(false)}
@@ -192,6 +212,12 @@ const EmergencySOS: React.FC<EmergencySOSProps> = ({ apiBase, token }) => {
                 />
               </div>
             </div>
+
+            {saveError && (
+              <div className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 p-3 text-xs font-semibold text-red-600 dark:text-red-400">
+                {saveError}
+              </div>
+            )}
 
             <div className="flex items-center justify-between pt-2">
               <span className="text-[10px] text-slate-400 flex items-center gap-1">

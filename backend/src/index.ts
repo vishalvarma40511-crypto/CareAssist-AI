@@ -33,11 +33,11 @@ app.use(helmet({
 
 app.use(cors({
   origin: '*',
-  methods: ['GET', 'POST', 'PUT', 'DELETE'],
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
 
 // General rate limiter: 500 requests per 15 minutes (generous for normal usage)
 const limiter = rateLimit({
@@ -115,11 +115,17 @@ function isWithinConsultationSlot(appointmentDate: string): boolean {
 }
 
 // Socket.IO Middleware: Authenticate JWT on connection
-io.use((socket, next) => {
+io.use(async (socket, next) => {
   const token = socket.handshake.auth?.token || socket.handshake.query?.token;
   if (!token) return next(new Error('Authentication required'));
   try {
     const decoded = jwt.verify(token as string, JWT_SECRET) as any;
+    if (!decoded.name && decoded.id) {
+      const uRes = await query('SELECT name FROM users WHERE id = $1', [decoded.id]);
+      if (uRes.rows[0]?.name) {
+        decoded.name = uRes.rows[0].name;
+      }
+    }
     socket.data.user = decoded;
     next();
   } catch {
@@ -207,10 +213,10 @@ io.on('connection', (socket) => {
 
       const message = {
         ...(saved?.rows?.[0] || {}),
-        sender_name: user.name,
+        sender_name: user.name || 'User',
         sender_role: user.role,
         content: content.trim(),
-        created_at: new Date().toISOString()
+        created_at: saved?.rows?.[0]?.created_at || new Date().toISOString()
       };
 
       // Broadcast to all in the room (both doctor and patient)
@@ -233,14 +239,13 @@ async function initPostgresSchema() {
 
   console.log('Checking and initializing PostgreSQL schema...');
   try {
-    // Check if users table exists
-    const check = await query(`SELECT to_regclass('public.users') as tbl`);
-    if (check.rows[0]?.tbl) {
-      console.log('PostgreSQL schema already initialized.');
+    // Probe PG connection first so a connection failure falls back cleanly to SQLite before PG-specific DDL
+    await query('SELECT 1');
+    if (!isPostgres) {
+      console.log('Switched to SQLite fallback; skipping PostgreSQL schema initialization.');
       return;
     }
 
-    // Create all tables
     await query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`);
     await query(`CREATE TABLE IF NOT EXISTS users (
       id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -394,7 +399,7 @@ async function initPostgresSchema() {
 
     // Seed default admin user (password: password123)
     await query(`INSERT INTO users (email, password_hash, role, name, is_verified)
-      VALUES ('admin@careassist.ai', '$2a$10$95XvNClKjK.Y7e6x2fB6z.kFf8Nq7tQZ4dlyX31/Z3Kk9g.p3722e', 'admin', 'System Admin', true)
+      VALUES ('admin@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'admin', 'System Admin', true)
       ON CONFLICT (email) DO NOTHING`);
 
     console.log('PostgreSQL schema initialized successfully!');

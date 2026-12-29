@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { query } from '../db';
+import { query, withTransaction } from '../db';
 import { z } from 'zod';
 import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
 
@@ -45,50 +45,64 @@ router.post('/register', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Email already registered' });
     }
 
-    // Hash password
-    const salt = await bcrypt.genSalt(10);
-    const passwordHash = await bcrypt.hash(data.password, salt);
-
-    // Insert user (Auto-verified on registration, no OTP required)
-    const userRes = await query(
-      `INSERT INTO users (email, password_hash, role, name, phone, age, gender, height, weight, otp_code, otp_expires_at, is_verified) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, email, role, name`,
-      [
-        data.email, 
-        passwordHash, 
-        data.role, 
-        data.name, 
-        data.phone || null, 
-        data.age || null, 
-        data.gender || null, 
-        data.height || null, 
-        data.weight || null,
-        null,
-        null,
-        true
-      ]
-    );
-
-    const userId = userRes.rows[0].id;
-
-    // If doctor, insert doctor profile
+    // Validate doctor-specific fields BEFORE inserting user so we never leave orphan users
     if (data.role === 'doctor') {
       if (!data.specialty || !data.licenseNumber) {
         return res.status(400).json({ error: 'Specialty and License Number are required for doctors' });
       }
-      await query(
-        `INSERT INTO doctor_profiles (user_id, specialty, license_number, bio, clinic_address, consultation_fee, is_verified)
-         VALUES ($1, $2, $3, $4, $5, $6, true)`, // Set doctor profile as verified too
+      const existingLicense = await query(
+        'SELECT user_id FROM doctor_profiles WHERE license_number = $1',
+        [data.licenseNumber]
+      );
+      if (existingLicense.rows.length > 0) {
+        return res.status(400).json({ error: 'License number is already registered' });
+      }
+    }
+
+    // Hash password
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash(data.password, salt);
+
+    // Insert user and optional doctor profile atomically
+    const userId = await withTransaction(async (txQuery) => {
+      const userRes = await txQuery(
+        `INSERT INTO users (email, password_hash, role, name, phone, age, gender, height, weight, otp_code, otp_expires_at, is_verified) 
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, email, role, name`,
         [
-          userId,
-          data.specialty,
-          data.licenseNumber,
-          data.bio || '',
-          data.clinicAddress || '',
-          data.consultationFee || 0.0
+          data.email,
+          passwordHash,
+          data.role,
+          data.name,
+          data.phone || null,
+          data.age || null,
+          data.gender || null,
+          data.height || null,
+          data.weight || null,
+          null,
+          null,
+          true
         ]
       );
-    }
+
+      const newUserId = userRes.rows[0].id;
+
+      if (data.role === 'doctor') {
+        await txQuery(
+          `INSERT INTO doctor_profiles (user_id, specialty, license_number, bio, clinic_address, consultation_fee, is_verified)
+           VALUES ($1, $2, $3, $4, $5, $6, true)`,
+          [
+            newUserId,
+            data.specialty,
+            data.licenseNumber,
+            data.bio || '',
+            data.clinicAddress || '',
+            data.consultationFee || 0.0
+          ]
+        );
+      }
+
+      return newUserId;
+    });
 
     res.status(201).json({
       message: 'Registration successful! You can now log in.',
@@ -97,7 +111,7 @@ router.post('/register', async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ error: error.errors });
+      return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     }
     console.error('Registration error:', error);
     res.status(500).json({ error: 'Internal server error', details: error?.message || String(error) });
@@ -121,9 +135,9 @@ router.post('/login', async (req: Request, res: Response) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    // Create JWT
+    // Create JWT (include name so real-time chat has sender display name)
     const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role },
+      { id: user.id, email: user.email, role: user.role, name: user.name },
       JWT_SECRET,
       { expiresIn: '24h' }
     );
@@ -144,6 +158,7 @@ router.post('/login', async (req: Request, res: Response) => {
         email: user.email,
         role: user.role,
         name: user.name,
+        phone: user.phone,
         isVerified: user.is_verified,
         age: user.age,
         gender: user.gender,
@@ -155,7 +170,7 @@ router.post('/login', async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ error: error.errors });
+      return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     }
     console.error('Login error:', error);
     res.status(500).json({ error: 'Internal server error', details: error?.message || String(error) });
@@ -216,7 +231,7 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
     }
 
     const otp = generateOTP();
-    const otpExpires = new Date(Date.now() + 10 * 60 * 1000);
+    const otpExpires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
     await query(
       'UPDATE users SET otp_code = $1, otp_expires_at = $2 WHERE email = $3',

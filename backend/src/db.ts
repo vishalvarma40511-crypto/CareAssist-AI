@@ -14,23 +14,24 @@ let sqliteDb: sqlite3.Database | null = null;
 
 function initializeSqlite() {
   if (sqliteDb) return;
-  
+
   const dbPath = path.resolve(__dirname, '../database.sqlite');
   console.log(`Using local SQLite database at: ${dbPath}`);
-  
+
   sqliteDb = new sqlite3.Database(dbPath, (err) => {
     if (err) {
       console.error('Failed to connect to SQLite database:', err);
     } else {
       console.log('SQLite database connected successfully');
-      // Serialize ensures PRAGMA runs before ANY subsequent queries
-      sqliteDb!.serialize(() => {
-        sqliteDb!.run('PRAGMA foreign_keys = OFF;'); // Disable during schema init to avoid ordering issues
-        sqliteDb!.run('PRAGMA journal_mode = WAL;');  // Better concurrent write performance
-        initSqliteSchema();
-        sqliteDb!.run('PRAGMA foreign_keys = ON;');  // Re-enable after schema is ready
-      });
     }
+  });
+
+  // Serialize ensures PRAGMAs and schema init complete before any subsequent queries
+  sqliteDb.serialize(() => {
+    sqliteDb!.run('PRAGMA foreign_keys = OFF;');
+    sqliteDb!.run('PRAGMA journal_mode = WAL;');
+    initSqliteSchema();
+    sqliteDb!.run('PRAGMA foreign_keys = ON;');
   });
 }
 
@@ -216,11 +217,11 @@ function initSqliteSchema() {
     `CREATE INDEX IF NOT EXISTS idx_messages_appointment ON messages(appointment_id)`,
     `CREATE INDEX IF NOT EXISTS idx_system_logs_action ON system_logs(action)`,
 
-    // Default Seed Data
+    // Default Seed Data (password: "password123")
     `INSERT OR IGNORE INTO users (id, email, password_hash, role, name, is_verified) VALUES
-      ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'admin@careassist.ai', '$2a$10$95XvNClKjK.Y7e6x2fB6z.kFf8Nq7tQZ4dlyX31/Z3Kk9g.p3722e', 'admin', 'System Admin', 1),
-      ('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12', 'doctor1@careassist.ai', '$2a$10$95XvNClKjK.Y7e6x2fB6z.kFf8Nq7tQZ4dlyX31/Z3Kk9g.p3722e', 'doctor', 'Dr. Sarah Connor', 1),
-      ('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13', 'doctor2@careassist.ai', '$2a$10$95XvNClKjK.Y7e6x2fB6z.kFf8Nq7tQZ4dlyX31/Z3Kk9g.p3722e', 'doctor', 'Dr. John Watson', 1)`,
+      ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'admin@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'admin', 'System Admin', 1),
+      ('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12', 'doctor1@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'doctor', 'Dr. Sarah Connor', 1),
+      ('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13', 'doctor2@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'doctor', 'Dr. John Watson', 1)`,
 
     // Daily Wellness Logs
     `CREATE TABLE IF NOT EXISTS daily_wellness (
@@ -270,11 +271,6 @@ function initSqliteSchema() {
   ];
 
   sqliteDb!.serialize(() => {
-    // Always attempt migrations (ALTER TABLE is idempotent via errors we ignore)
-    sqliteDb!.run("ALTER TABLE users ADD COLUMN blood_group TEXT", () => {});
-    sqliteDb!.run("ALTER TABLE users ADD COLUMN allergies TEXT", () => {});
-    sqliteDb!.run("ALTER TABLE users ADD COLUMN medical_history TEXT", () => {});
-    sqliteDb!.run("ALTER TABLE users ADD COLUMN emergency_contacts TEXT", () => {});
     for (const stmt of schema) {
       sqliteDb!.run(stmt, (err) => {
         if (err && !err.message.includes('already exists') && !err.message.includes('duplicate column')) {
@@ -282,6 +278,16 @@ function initSqliteSchema() {
         }
       });
     }
+    // Idempotent column migrations for pre-existing SQLite databases
+    const ignoreAlterErr = (err: Error | null) => {
+      if (err && !err.message.includes('duplicate column')) {
+        console.error('SQLite migration error:', err.message);
+      }
+    };
+    sqliteDb!.run('ALTER TABLE users ADD COLUMN blood_group TEXT', ignoreAlterErr);
+    sqliteDb!.run('ALTER TABLE users ADD COLUMN allergies TEXT', ignoreAlterErr);
+    sqliteDb!.run('ALTER TABLE users ADD COLUMN medical_history TEXT', ignoreAlterErr);
+    sqliteDb!.run('ALTER TABLE users ADD COLUMN emergency_contacts TEXT', ignoreAlterErr);
     console.log('SQLite schema initialization complete.');
   });
 }
@@ -315,9 +321,23 @@ const parseSqliteRow = (row: any) => {
   return parsed;
 };
 
+const normalizeSqliteParams = (params: any[]) =>
+  params.map((p) => (p instanceof Date ? p.toISOString() : p));
+
+const normalizeSqliteSql = (text: string) => {
+  let sqliteSql = text.replace(/\$\d+/g, '?');
+  sqliteSql = sqliteSql.replace(/\bNOW\(\)/gi, "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')");
+  return sqliteSql;
+};
+
+export const fallbackToSqlite = () => {
+  if (!isPostgres) return;
+  console.warn('⚠️ WARNING: PostgreSQL connection failed. Falling back to local SQLite database!');
+  isPostgres = false;
+  initializeSqlite();
+};
+
 export const query = async (text: string, params: any[] = []): Promise<{ rows: any[] }> => {
-  const start = Date.now();
-  
   if (isPostgres) {
     if (!pgPool) throw new Error('Postgres pool not initialized');
     try {
@@ -325,35 +345,29 @@ export const query = async (text: string, params: any[] = []): Promise<{ rows: a
       return res;
     } catch (error: any) {
       console.error(`Database Query Error (PG): ${error.message} \nQuery: ${text}`);
-      
+
       // Connection or authentication failures
-      const isConnectionError = error.code === 'ENETUNREACH' || 
-                                error.code === 'ECONNREFUSED' || 
-                                error.code === 'ETIMEDOUT' || 
-                                error.message.includes('password authentication failed') ||
-                                error.message.includes('getaddrinfo');
-      
+      const isConnectionError =
+        error.code === 'ENETUNREACH' ||
+        error.code === 'ECONNREFUSED' ||
+        error.code === 'ETIMEDOUT' ||
+        error.message.includes('password authentication failed') ||
+        error.message.includes('getaddrinfo');
+
       if (isConnectionError) {
-        console.warn('⚠️ WARNING: PostgreSQL connection failed. Falling back to local SQLite database!');
-        isPostgres = false;
-        initializeSqlite();
+        fallbackToSqlite();
         return query(text, params);
       }
       throw error;
     }
   } else {
     if (!sqliteDb) throw new Error('SQLite database not initialized');
-    
+
     return new Promise((resolve, reject) => {
-      // 1. SQLite syntax normalization:
-      // Replace $1, $2, etc with ?
-      let sqliteSql = text.replace(/\$\d+/g, '?');
-      
-      // Replace Postgres NOW() function with SQLite datetime('now')
-      sqliteSql = sqliteSql.replace(/\bNOW\(\)/gi, "datetime('now')");
-      
-      // Execute the query using db.all to return rows
-      sqliteDb!.all(sqliteSql, params, (err, rows) => {
+      const sqliteSql = normalizeSqliteSql(text);
+      const sqliteParams = normalizeSqliteParams(params);
+
+      sqliteDb!.all(sqliteSql, sqliteParams, (err, rows) => {
         if (err) {
           console.error(`Database Query Error (SQLite): ${err.message} \nQuery: ${sqliteSql}`);
           reject(err);
@@ -364,4 +378,57 @@ export const query = async (text: string, params: any[] = []): Promise<{ rows: a
       });
     });
   }
+};
+
+export type QueryFn = (text: string, params?: any[]) => Promise<{ rows: any[] }>;
+
+let sqliteTxQueue: Promise<unknown> = Promise.resolve();
+
+export const withTransaction = async <T>(fn: (txQuery: QueryFn) => Promise<T>): Promise<T> => {
+  if (isPostgres) {
+    if (!pgPool) throw new Error('Postgres pool not initialized');
+    let client;
+    try {
+      client = await pgPool.connect();
+    } catch (error: any) {
+      const isConnectionError =
+        error.code === 'ENETUNREACH' ||
+        error.code === 'ECONNREFUSED' ||
+        error.code === 'ETIMEDOUT' ||
+        error.message.includes('password authentication failed') ||
+        error.message.includes('getaddrinfo');
+      if (isConnectionError) {
+        fallbackToSqlite();
+        return withTransaction(fn);
+      }
+      throw error;
+    }
+
+    try {
+      await client.query('BEGIN');
+      const result = await fn((text, params = []) => client!.query(text, params));
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // Serialize SQLite transactions so concurrent requests don't interleave BEGIN/COMMIT
+  const runTx = sqliteTxQueue.then(async () => {
+    await query('BEGIN');
+    try {
+      const result = await fn(query);
+      await query('COMMIT');
+      return result;
+    } catch (err) {
+      await query('ROLLBACK').catch(() => {});
+      throw err;
+    }
+  });
+  sqliteTxQueue = runTx.catch(() => {});
+  return runTx;
 };

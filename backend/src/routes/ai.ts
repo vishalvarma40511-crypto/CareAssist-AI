@@ -1,22 +1,33 @@
 import { Router, Request, Response } from 'express';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import dotenv from 'dotenv';
 import { query } from '../db';
 import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
 import { z } from 'zod';
 
+dotenv.config();
+
 const router = Router();
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 
-// Initialize Gemini Client
-const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
+function getGeminiApiKey(): string {
+  const key = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (!key || key === 'YOUR_GEMINI_API_KEY_HERE') return '';
+  return key;
+}
 
-// Helper function to call Gemini API with model fallbacks to bypass quota constraints on specific models
+// Helper function to call Gemini API with per-model timeout and fallbacks
 async function generateContentWithFallback(
   promptOrContents: any,
-  responseMimeType?: string
+  responseMimeType?: string,
+  timeoutMs = 10000
 ) {
-  const models = ['gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.0-flash'];
-  let lastError = null;
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) {
+    throw new Error('Gemini API key unconfigured');
+  }
+  const genAI = new GoogleGenerativeAI(apiKey);
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
+  let lastError: any = null;
 
   for (const modelName of models) {
     try {
@@ -25,7 +36,12 @@ async function generateContentWithFallback(
         model: modelName,
         generationConfig: responseMimeType ? { responseMimeType } : undefined
       });
-      const result = await model.generateContent(promptOrContents);
+      const result = await Promise.race([
+        model.generateContent(promptOrContents),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`Model ${modelName} timed out after ${timeoutMs}ms`)), timeoutMs)
+        )
+      ]);
       console.log(`Success with model: ${modelName}`);
       return result;
     } catch (err: any) {
@@ -34,6 +50,14 @@ async function generateContentWithFallback(
     }
   }
   throw lastError;
+}
+
+function parseGeminiJson(responseText: string) {
+  let cleanJson = responseText.trim();
+  if (cleanJson.startsWith('```')) {
+    cleanJson = cleanJson.replace(/^```(?:json)?\s*/i, '').replace(/```$/g, '').trim();
+  }
+  return JSON.parse(cleanJson);
 }
 
 
@@ -53,9 +77,9 @@ router.post('/assess-symptoms', authenticateToken, async (req: Request, res: Res
     const { chatHistory, currentMessage } = symptomRequestSchema.parse(req.body);
     const targetLangCode = req.body.language || 'en';
 
-    if (!GEMINI_API_KEY || GEMINI_API_KEY === 'YOUR_GEMINI_API_KEY_HERE') {
+    if (!getGeminiApiKey()) {
       // Mock system if API key isn't provided so it runs correctly in debug environments
-      return handleMockAISymptoms(res, chatHistory, currentMessage, targetLangCode);
+      return handleMockAISymptoms(res, chatHistory, currentMessage, targetLangCode, authReq.user?.id);
     }
 
     const userProfileRes = await query(
@@ -161,7 +185,7 @@ JSON Schema Output:
 
     const result = await generateContentWithFallback({ contents }, 'application/json');
     const responseText = result.response.text();
-    const resultJson = JSON.parse(responseText);
+    const resultJson = parseGeminiJson(responseText);
 
     // If assessment is finalized (needsMoreInfo = false), save to DB consultation history
     if (!resultJson.needsMoreInfo && !resultJson.emergency) {
@@ -182,10 +206,11 @@ JSON Schema Output:
   } catch (error: any) {
     console.warn('Gemini API assessment error, falling back to local Mock AI:', error.message || error);
     try {
+      const authReq = req as AuthenticatedRequest;
       const { chatHistory, currentMessage } = symptomRequestSchema.parse(req.body);
-      return handleMockAISymptoms(res, chatHistory, currentMessage, req.body.language || 'en');
+      return handleMockAISymptoms(res, chatHistory, currentMessage, req.body.language || 'en', authReq.user?.id);
     } catch (fallbackError) {
-      res.status(500).json({ error: 'Failed to process symptom assessment. AI server error.' });
+      res.status(400).json({ error: 'Invalid symptom assessment request payload.' });
     }
   }
 });
@@ -199,7 +224,7 @@ router.post('/explain-medicine', authenticateToken, async (req: Request, res: Re
       return res.status(400).json({ error: 'Medicine name is required' });
     }
 
-    if (!GEMINI_API_KEY || GEMINI_API_KEY === 'YOUR_GEMINI_API_KEY_HERE') {
+    if (!getGeminiApiKey()) {
       return handleMockMedicineExplain(res, medicineName, targetLangCode);
     }
 
@@ -247,7 +272,7 @@ JSON Schema Output:
 
     const result = await generateContentWithFallback(prompt, 'application/json');
     const responseText = result.response.text();
-    res.json(JSON.parse(responseText));
+    res.json(parseGeminiJson(responseText));
   } catch (error: any) {
     console.warn('Gemini medicine explanation error, falling back to local Mock AI:', error.message || error);
     try {
@@ -263,18 +288,20 @@ JSON Schema Output:
 router.post('/nutrition-plan', authenticateToken, async (req: Request, res: Response) => {
   try {
     const authReq = req as AuthenticatedRequest;
-    const targetLangCode = req.body.language || 'en';
+    const targetLangCode = req.body?.language || 'en';
 
-    // Fetch patient health records to personalize the nutrition plan
-    const profileRes = await query('SELECT age, weight, height, gender FROM users WHERE id = $1', [authReq.user?.id]);
+    // Fetch patient health records and user profile vitals to personalize the nutrition plan
+    const profileRes = await query('SELECT age, weight, height, gender, allergies, medical_history FROM users WHERE id = $1', [authReq.user?.id]);
     const chronicRes = await query("SELECT title FROM health_records WHERE patient_id = $1 AND type = 'chronic_disease'", [authReq.user?.id]);
     const allergyRes = await query("SELECT title FROM health_records WHERE patient_id = $1 AND type = 'allergy'", [authReq.user?.id]);
 
     const profile = profileRes.rows[0];
-    const chronicDiseases = chronicRes.rows.map(r => r.title).join(', ');
-    const allergies = allergyRes.rows.map(r => r.title).join(', ');
+    const chronicList = [...chronicRes.rows.map(r => r.title), profile?.medical_history].filter(Boolean);
+    const allergyList = [...allergyRes.rows.map(r => r.title), profile?.allergies].filter(Boolean);
+    const chronicDiseases = chronicList.join(', ');
+    const allergies = allergyList.join(', ');
 
-    if (!GEMINI_API_KEY || GEMINI_API_KEY === 'YOUR_GEMINI_API_KEY_HERE') {
+    if (!getGeminiApiKey()) {
       return handleMockNutrition(res, profile, chronicDiseases, allergies, targetLangCode);
     }
 
@@ -313,7 +340,7 @@ Your response must be valid JSON matching this schema:
 
     const result = await generateContentWithFallback(prompt, 'application/json');
     const responseText = result.response.text();
-    res.json(JSON.parse(responseText));
+    res.json(parseGeminiJson(responseText));
   } catch (error: any) {
     console.warn('Gemini nutrition planning error, falling back to local Mock AI:', error.message || error);
     try {
@@ -336,10 +363,13 @@ Your response must be valid JSON matching this schema:
 
 // POST /api/ai/diet-plan
 router.post('/diet-plan', authenticateToken, async (req: Request, res: Response) => {
+  const goal = typeof req.body?.goal === 'string' && req.body.goal.trim() ? req.body.goal.trim() : 'weight_loss';
+  const dietType = typeof req.body?.dietType === 'string' && req.body.dietType.trim() ? req.body.dietType.trim() : 'vegetarian';
+  const budget = typeof req.body?.budget === 'string' && req.body.budget.trim() ? req.body.budget.trim() : 'medium';
+  const targetLangCode = req.body?.language || 'en';
+
   try {
     const authReq = req as AuthenticatedRequest;
-    const { goal, dietType, budget, language } = req.body;
-    const targetLangCode = language || 'en';
 
     const profileRes = await query('SELECT age, weight, height, gender FROM users WHERE id = $1', [authReq.user?.id]);
     const profile = profileRes.rows[0] || {};
@@ -354,7 +384,7 @@ router.post('/diet-plan', authenticateToken, async (req: Request, res: Response)
     };
     const targetLang = languageNames[targetLangCode] || 'English';
 
-    if (!GEMINI_API_KEY || GEMINI_API_KEY === 'YOUR_GEMINI_API_KEY_HERE') {
+    if (!getGeminiApiKey()) {
       throw new Error('API key unconfigured');
     }
 
@@ -391,18 +421,10 @@ Your response must be a single, valid JSON object matching exactly this schema:
 
     const result = await Promise.race([apiCallPromise, timeoutPromise]) as any;
     const responseText = result.response.text();
-    
-    // Clean response text from markdown block wrappers
-    let cleanJson = responseText.trim();
-    if (cleanJson.startsWith('```')) {
-      cleanJson = cleanJson.replace(/^```json\s*/i, '').replace(/```$/g, '').trim();
-    }
-    
-    const parsed = JSON.parse(cleanJson);
+    const parsed = parseGeminiJson(responseText);
     res.json(parsed);
   } catch (error: any) {
     console.warn('Gemini diet planning error, falling back to local fallback generator:', error.message || error);
-    const { goal, dietType, budget } = req.body;
     let breakfast = "Oatmeal with chia seeds, banana slices, and almond milk.";
     let lunch = "Quinoa salad with mixed greens, cherry tomatoes, cucumbers, and boiled chickpeas.";
     let dinner = "Brown rice with steamed broccoli, grilled tofu, and low-sodium soy sauce.";
@@ -484,7 +506,7 @@ router.post('/analyze-report', authenticateToken, async (req: Request, res: Resp
       return res.status(400).json({ error: 'Report text is required' });
     }
 
-    if (!GEMINI_API_KEY || GEMINI_API_KEY === 'YOUR_GEMINI_API_KEY_HERE') {
+    if (!getGeminiApiKey()) {
       return handleMockReportAnalysis(res, reportText, filename || 'report.txt', targetLangCode);
     }
 
@@ -539,7 +561,7 @@ You MUST write all titles, findings, interpretations, problems, foods, prescript
 
     const result = await generateContentWithFallback(prompt, 'application/json');
     const responseText = result.response.text();
-    res.json(JSON.parse(responseText));
+    res.json(parseGeminiJson(responseText));
   } catch (error: any) {
     console.warn('Gemini report analysis error, falling back to local Mock AI:', error.message || error);
     try {
@@ -548,6 +570,373 @@ You MUST write all titles, findings, interpretations, problems, foods, prescript
     } catch (fallbackError) {
       res.status(500).json({ error: 'Failed to analyze report' });
     }
+  }
+});
+
+// Medicine strip knowledge dictionary for OCR fallback and fast lookup
+interface ScanMedicineEntry {
+  aliases: string[];
+  name: string;
+  activeIngredients: string;
+  uses: string;
+  dosageInfo: string;
+  sideEffects: string;
+  storage: string;
+  warnings: string;
+  interactions: string;
+}
+
+const SCAN_MEDICINE_DB: ScanMedicineEntry[] = [
+  {
+    aliases: ['paracetamol', 'acetaminophen', 'dolo', 'crocin', 'calpol', 'tylenol', 'p650', 'p500', 'sumo'],
+    name: 'Paracetamol (Acetaminophen)',
+    activeIngredients: 'Paracetamol / Acetaminophen (500mg / 650mg)',
+    uses: 'Pain relief, reducing fever, headache, toothache, and body aches.',
+    dosageInfo: '500mg–650mg every 4–6 hours as needed; do not exceed 4000mg in 24 hours.',
+    sideEffects: 'Mild nausea, stomach upset; liver strain if overdosed.',
+    storage: 'Store in a cool, dry place below 25°C away from sunlight.',
+    warnings: 'Avoid alcohol and other paracetamol-containing products.',
+    interactions: 'May increase toxicity risk with chronic alcohol use or Warfarin.'
+  },
+  {
+    aliases: ['amoxicillin', 'amoxycillin', 'augmentin', 'clavam', 'novamox', 'moxikind', 'mox'],
+    name: 'Amoxicillin',
+    activeIngredients: 'Amoxicillin Trihydrate (250mg / 500mg)',
+    uses: 'Treats bacterial infections of the ear, nose, throat, lungs, urinary tract, and skin.',
+    dosageInfo: 'Typically 500mg every 8–12 hours as prescribed; finish the full course.',
+    sideEffects: 'Diarrhea, nausea, mild rash, stomach upset.',
+    storage: 'Store capsules/tablets at room temperature; refrigerate liquid suspensions.',
+    warnings: 'Do not take if allergic to penicillin antibiotics.',
+    interactions: 'May reduce effectiveness of oral contraceptives; interacts with allopurinol and methotrexate.'
+  },
+  {
+    aliases: ['azithromycin', 'azithral', 'azee', 'zithromax', 'azimax', 'aziwok'],
+    name: 'Azithromycin',
+    activeIngredients: 'Azithromycin IP (250mg / 500mg)',
+    uses: 'Macrolide antibiotic for respiratory infections, throat/sinus infections, and skin infections.',
+    dosageInfo: 'Typically 500mg once daily for 3–5 days as prescribed by a doctor.',
+    sideEffects: 'Nausea, loose stools, abdominal cramping, mild headache.',
+    storage: 'Store below 30°C in original blister pack away from moisture.',
+    warnings: 'Consult a doctor if you have heart rhythm issues (QT prolongation) or liver disease.',
+    interactions: 'Separate from antacids containing aluminum/magnesium by at least 2 hours.'
+  },
+  {
+    aliases: ['pantoprazole', 'pantocid', 'pantop', 'pan-d', 'pan40', 'pan 40', 'pan-40', 'pantosec'],
+    name: 'Pantoprazole',
+    activeIngredients: 'Pantoprazole Sodium (40mg) / with Domperidone if Pan-D',
+    uses: 'Reduces stomach acid for GERD, acid reflux, heartburn, gastritis, and ulcers.',
+    dosageInfo: 'Typically 40mg once daily 30–60 minutes before breakfast.',
+    sideEffects: 'Headache, mild gas, nausea, diarrhea.',
+    storage: 'Store at room temperature in a dry place.',
+    warnings: 'Long-term use may reduce Vitamin B12 or magnesium absorption.',
+    interactions: 'May reduce absorption of ketoconazole, iron salts, or clopidogrel.'
+  },
+  {
+    aliases: ['omeprazole', 'omez', 'ocid', 'prilosec'],
+    name: 'Omeprazole',
+    activeIngredients: 'Omeprazole IP (20mg / 40mg)',
+    uses: 'Proton pump inhibitor for acidity, acid reflux, and peptic ulcers.',
+    dosageInfo: '20mg once daily before morning meal as directed.',
+    sideEffects: 'Headache, abdominal pain, nausea, flatulence.',
+    storage: 'Keep tightly sealed in a cool, dry place.',
+    warnings: 'Consult physician before prolonged use beyond 4–8 weeks.',
+    interactions: 'Can interact with clopidogrel, diazepam, and warfarin.'
+  },
+  {
+    aliases: ['metformin', 'glycomet', 'glucophage', 'obimet', 'melmet'],
+    name: 'Metformin',
+    activeIngredients: 'Metformin Hydrochloride (500mg / 850mg / 1000mg)',
+    uses: 'First-line medication for managing Type 2 diabetes and improving insulin sensitivity.',
+    dosageInfo: 'Typically 500mg once or twice daily WITH meals as prescribed.',
+    sideEffects: 'Nausea, loose stools, stomach discomfort, metallic taste.',
+    storage: 'Store at room temperature away from heat and moisture.',
+    warnings: 'Strictly avoid excessive alcohol (risk of rare lactic acidosis).',
+    interactions: 'Inform your doctor before X-ray/CT contrast dye procedures or with diuretics.'
+  },
+  {
+    aliases: ['cetirizine', 'cetrizine', 'okacet', 'zyrtec', 'cetzine', 'alerid'],
+    name: 'Cetirizine',
+    activeIngredients: 'Cetirizine Hydrochloride (10mg)',
+    uses: 'Antihistamine for allergic rhinitis, sneezing, runny nose, itchy eyes, and hives.',
+    dosageInfo: '10mg once daily, preferably in the evening.',
+    sideEffects: 'Mild drowsiness, dry mouth, fatigue.',
+    storage: 'Store below 25°C in a dry place.',
+    warnings: 'Use caution when driving or operating machinery if drowsy; avoid alcohol.',
+    interactions: 'Sedatives, sleeping pills, and alcohol worsen drowsiness.'
+  },
+  {
+    aliases: ['levocetirizine', 'levocet', 'xyzal', 'montair', 'montelukast', 'lc'],
+    name: 'Levocetirizine / Montelukast',
+    activeIngredients: 'Levocetirizine (5mg) / Montelukast (10mg)',
+    uses: 'Relieves seasonal allergies, allergic asthma symptoms, sneezing, and nasal congestion.',
+    dosageInfo: '1 tablet once daily in the evening as prescribed.',
+    sideEffects: 'Mild drowsiness, dry mouth, headache.',
+    storage: 'Store away from light and moisture.',
+    warnings: 'Report any unusual mood changes or sleep disturbances to a physician.',
+    interactions: 'Avoid alcohol and central nervous system depressants.'
+  },
+  {
+    aliases: ['ibuprofen', 'brufen', 'advil', 'motrin', 'combiflam'],
+    name: 'Ibuprofen',
+    activeIngredients: 'Ibuprofen (400mg) (Combiflam combines Ibuprofen + Paracetamol)',
+    uses: 'NSAID pain reliever and anti-inflammatory for fever, muscle aches, dental pain, and arthritis.',
+    dosageInfo: '200mg–400mg every 6–8 hours AFTER food.',
+    sideEffects: 'Acidity, heartburn, nausea, stomach irritation.',
+    storage: 'Store at room temperature in a dry place.',
+    warnings: 'Avoid on an empty stomach, with stomach ulcers, kidney disease, or late pregnancy.',
+    interactions: 'Avoid combining with aspirin, other NSAIDs, or blood thinners.'
+  },
+  {
+    aliases: ['aspirin', 'ecosprin', 'disprin', 'acetylsalicylic'],
+    name: 'Aspirin (Acetylsalicylic Acid)',
+    activeIngredients: 'Aspirin (75mg / 150mg / 325mg)',
+    uses: 'Low dose (75–150mg) prevents blood clots/heart events; higher doses relieve pain and fever.',
+    dosageInfo: 'Take strictly as prescribed (usually once daily after food for low-dose cardiac protection).',
+    sideEffects: 'Stomach irritation, easy bruising, heartburn.',
+    storage: 'Keep in a dry container; discard if tablets smell strongly of vinegar.',
+    warnings: 'Do not give to children/teenagers with viral fever (Reye syndrome risk).',
+    interactions: 'Increases bleeding risk with warfarin, clopidogrel, or ibuprofen.'
+  },
+  {
+    aliases: ['atorvastatin', 'atorva', 'lipitor', 'storvas', 'tonact', 'rosuvastatin', 'rosuvas'],
+    name: 'Atorvastatin / Statin',
+    activeIngredients: 'Atorvastatin / Rosuvastatin (10mg / 20mg / 40mg)',
+    uses: 'Lowers LDL cholesterol and triglycerides to protect against heart attack and stroke.',
+    dosageInfo: 'Once daily (often in the evening or bedtime) as prescribed.',
+    sideEffects: 'Mild muscle ache, digestive upset, headache.',
+    storage: 'Store below 25°C away from moisture.',
+    warnings: 'Seek medical advice if you develop unexplained severe muscle pain or dark urine.',
+    interactions: 'Avoid excess grapefruit juice; inform doctor if taking antifungals or macrolides.'
+  },
+  {
+    aliases: ['amlodipine', 'amlong', 'stamlo', 'norvasc', 'amlokind'],
+    name: 'Amlodipine',
+    activeIngredients: 'Amlodipine Besylate (5mg / 10mg)',
+    uses: 'Calcium channel blocker for high blood pressure (hypertension) and angina.',
+    dosageInfo: 'Once daily at the same time each day as prescribed.',
+    sideEffects: 'Ankle swelling, mild flushing, dizziness, fatigue.',
+    storage: 'Store in a cool, dry place protected from light.',
+    warnings: 'Do not stop blood pressure medication abruptly without consulting your doctor.',
+    interactions: 'May add to blood-pressure-lowering effects of other antihypertensives or alcohol.'
+  },
+  {
+    aliases: ['losartan', 'telmisartan', 'telma', 'losar', 'repace', 'tazloc'],
+    name: 'Losartan / Telmisartan',
+    activeIngredients: 'Angiotensin II Receptor Blocker (ARB)',
+    uses: 'Controls high blood pressure and protects kidneys in diabetes.',
+    dosageInfo: 'Once daily as prescribed by your physician.',
+    sideEffects: 'Dizziness upon standing, mild fatigue.',
+    storage: 'Keep in original blister pack until use.',
+    warnings: 'Avoid during pregnancy; monitor potassium and kidney function periodically.',
+    interactions: 'Avoid potassium supplements or NSAIDs unless approved by your doctor.'
+  },
+  {
+    aliases: ['ciprofloxacin', 'ciplox', 'cifran', 'cipro'],
+    name: 'Ciprofloxacin',
+    activeIngredients: 'Ciprofloxacin Hydrochloride (500mg)',
+    uses: 'Fluoroquinolone antibiotic for urinary tract, gastrointestinal, and certain bacterial infections.',
+    dosageInfo: 'Typically 500mg twice daily as prescribed; drink plenty of water.',
+    sideEffects: 'Nausea, diarrhea, dizziness, sun sensitivity.',
+    storage: 'Store at room temperature away from light.',
+    warnings: 'Stop and contact a doctor if tendon pain or swelling occurs.',
+    interactions: 'Do not take together with dairy products, calcium, iron, or antacids.'
+  },
+  {
+    aliases: ['doxycycline', 'doxt', 'doxy', 'vibramycin'],
+    name: 'Doxycycline',
+    activeIngredients: 'Doxycycline Hyclate (100mg)',
+    uses: 'Tetracycline antibiotic for respiratory, skin, acne, and tick-borne bacterial infections.',
+    dosageInfo: '100mg once or twice daily with a full glass of water while sitting upright.',
+    sideEffects: 'Esophageal irritation, nausea, sunburn sensitivity.',
+    storage: 'Store away from heat and direct light.',
+    warnings: 'Do not lie down for 30 minutes after swallowing; avoid during pregnancy.',
+    interactions: 'Avoid antacids, calcium, and iron supplements within 2 hours of dosing.'
+  },
+  {
+    aliases: ['ondansetron', 'emeset', 'vomikind', 'zofran', 'domperidone', 'domstal'],
+    name: 'Ondansetron / Anti-Emetic',
+    activeIngredients: 'Ondansetron (4mg / 8mg) or Domperidone (10mg)',
+    uses: 'Prevents and relieves nausea and vomiting.',
+    dosageInfo: 'Taken as directed before meals or during nausea episodes.',
+    sideEffects: 'Headache, constipation, mild drowsiness.',
+    storage: 'Store below 30°C in a dry place.',
+    warnings: 'Seek medical care if vomiting persists >24 hours or with signs of dehydration.',
+    interactions: 'Inform your doctor if you take medications affecting heart rhythm.'
+  },
+  {
+    aliases: ['aceclofenac', 'zerodol', 'hifenac', 'diclofenac', 'voveran'],
+    name: 'Aceclofenac / Diclofenac',
+    activeIngredients: 'Aceclofenac (100mg) / Diclofenac (50mg)',
+    uses: 'Anti-inflammatory analgesic for joint pain, backache, sprains, and arthritis.',
+    dosageInfo: 'Typically 1 tablet once or twice daily AFTER meals.',
+    sideEffects: 'Acidity, stomach upset, mild dizziness.',
+    storage: 'Store in a cool, dry place.',
+    warnings: 'Avoid if you have gastric ulcers, kidney disease, or NSAID allergy.',
+    interactions: 'Avoid combining with other NSAIDs, steroids, or blood thinners.'
+  },
+  {
+    aliases: ['vitamin', 'becosules', 'zincovit', 'shelcal', 'supradyn', 'neurobion', 'limcee', 'calciferol'],
+    name: 'Vitamin / Nutritional Supplement',
+    activeIngredients: 'Multivitamin / B-Complex / Vitamin C / Calcium & Vitamin D3',
+    uses: 'Supports immunity, bone health, nerve health, and corrects nutritional deficiencies.',
+    dosageInfo: 'Usually 1 tablet daily after breakfast or lunch.',
+    sideEffects: 'Bright yellow urine (from B-vitamins), mild stomach upset.',
+    storage: 'Keep tightly closed in a cool, dry place.',
+    warnings: 'Do not exceed recommended daily allowances without medical advice.',
+    interactions: 'Calcium/iron supplements should be separated from thyroid meds and certain antibiotics.'
+  }
+];
+
+function matchMedicineFromText(rawText: string): ScanMedicineEntry | null {
+  if (!rawText) return null;
+  const cleaned = rawText.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ');
+  // Normalize common OCR digit/letter confusions for matching
+  const ocrNormalized = cleaned
+    .replace(/0/g, 'o')
+    .replace(/1/g, 'l')
+    .replace(/5/g, 's');
+
+  for (const med of SCAN_MEDICINE_DB) {
+    for (const alias of med.aliases) {
+      if (cleaned.includes(alias) || ocrNormalized.includes(alias)) {
+        return med;
+      }
+    }
+  }
+  return null;
+}
+
+// POST /api/ai/scan-medicine — Multimodal Gemini Vision + OCR text extraction & medicine explanation
+router.post('/scan-medicine', authenticateToken, async (req: Request, res: Response) => {
+  try {
+    const { imageBase64, mimeType, extractedText, filename, language } = req.body || {};
+    const targetLangCode = language || 'en';
+    const languageNames: { [key: string]: string } = {
+      en: 'English',
+      hi: 'Hindi',
+      te: 'Telugu',
+      ta: 'Tamil',
+      kn: 'Kannada',
+      bn: 'Bengali',
+      mr: 'Marathi'
+    };
+    const targetLang = languageNames[targetLangCode] || 'English';
+
+    const apiKey = getGeminiApiKey();
+
+    // 1. If Gemini API key is configured and an image was provided, use Gemini Vision directly
+    if (apiKey && imageBase64 && typeof imageBase64 === 'string') {
+      try {
+        const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+        const safeMime = typeof mimeType === 'string' && mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+
+        const visionPrompt = `
+You are an expert clinical pharmacist and medical OCR specialist.
+Inspect the provided medicine strip, tablet blister pack, bottle, or box image carefully.
+1. Extract the visible medicine brand name, generic composition/salt, and strength/mg from the image.
+2. Explain this medicine clearly and safely in the language: ${targetLang}.
+${extractedText ? `Additional OCR hint text: ${extractedText}` : ''}
+
+Return ONLY a single valid JSON object matching this exact schema:
+{
+  "name": "string (Identified medicine brand & generic name with strength)",
+  "activeIngredients": "string (Composition/salt and mg visible on strip)",
+  "extractedText": "string (Key text read directly from the image)",
+  "uses": "string (Indications and what it is used for)",
+  "dosageInfo": "string (Typical adult dosage and food timing guidance)",
+  "sideEffects": "string (Common and notable side effects)",
+  "storage": "string (Storage advice)",
+  "warnings": "string (Safety precautions, pregnancy/alcohol/overdose warnings)",
+  "interactions": "string (Important drug and food interactions)"
+}
+If the image is completely unreadable or not a medicine, set "name" to "Unreadable Image" and explain clearly in "warnings".
+`;
+
+        const result = await generateContentWithFallback(
+          [
+            { text: visionPrompt },
+            { inlineData: { data: cleanBase64, mimeType: safeMime } }
+          ],
+          'application/json',
+          14000
+        );
+        const parsed = parseGeminiJson(result.response.text());
+        return res.json({ ...parsed, source: 'gemini-vision' });
+      } catch (visionErr: any) {
+        console.warn('Gemini Vision scan failed, continuing with OCR fallback:', visionErr?.message || visionErr);
+      }
+    }
+
+    // 2. If no Gemini key (or vision failed) and client hasn't run OCR yet, ask client to extract text from the image
+    const hasExtractedText = typeof extractedText === 'string' && extractedText.trim().length > 0;
+    if (!hasExtractedText && imageBase64 && !apiKey) {
+      return res.json({ needsClientOcr: true });
+    }
+
+    // 3. If Gemini API key is configured and we have OCR text (e.g. vision failed), explain via Gemini text model
+    const combinedText = [extractedText || '', filename || ''].join(' ').trim();
+    if (apiKey && combinedText) {
+      try {
+        const textPrompt = `
+You are a pharmacology assistant. Based on the OCR text extracted from a medicine strip image:
+"${combinedText}"
+Identify the medicine and explain it in the language: ${targetLang}.
+Return valid JSON matching:
+{
+  "name": "string",
+  "activeIngredients": "string",
+  "extractedText": "string",
+  "uses": "string",
+  "dosageInfo": "string",
+  "sideEffects": "string",
+  "storage": "string",
+  "warnings": "string",
+  "interactions": "string"
+}`;
+        const result = await generateContentWithFallback(textPrompt, 'application/json', 10000);
+        const parsed = parseGeminiJson(result.response.text());
+        return res.json({ ...parsed, extractedText: parsed.extractedText || extractedText || '', source: 'gemini-text' });
+      } catch (textErr: any) {
+        console.warn('Gemini OCR text explain failed, falling back to local dictionary:', textErr?.message || textErr);
+      }
+    }
+
+    // 4. Local medicine knowledge base matching against extracted OCR text / filename
+    const matched = matchMedicineFromText(extractedText || '') || matchMedicineFromText(filename || '');
+    if (matched) {
+      return res.json({
+        name: matched.name,
+        activeIngredients: matched.activeIngredients,
+        extractedText: (extractedText || '').trim() || filename || matched.name,
+        uses: matched.uses,
+        dosageInfo: matched.dosageInfo,
+        sideEffects: matched.sideEffects,
+        storage: matched.storage,
+        warnings: matched.warnings,
+        interactions: matched.interactions,
+        source: 'ocr-local'
+      });
+    }
+
+    // 5. Fallback when OCR text was read but not in local dictionary
+    const cleanSnippet = (extractedText || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    return res.json({
+      name: cleanSnippet ? `Unrecognized Medicine (OCR: ${cleanSnippet.slice(0, 45)}${cleanSnippet.length > 45 ? '...' : ''})` : 'Could Not Identify Medicine',
+      activeIngredients: cleanSnippet || 'No clear composition text detected from image',
+      extractedText: cleanSnippet || 'No text extracted from image',
+      uses: cleanSnippet
+        ? 'OCR read text from your photo, but this specific brand is not in the offline dictionary. Configure GEMINI_API_KEY on the backend or type the medicine name in the manual lookup below for full details.'
+        : 'Could not read clear text from this image. Try a sharper, well-lit photo of the printed side of the medicine strip, or type the medicine name manually.',
+      dosageInfo: 'Consult your prescribing doctor or pharmacist before taking any unidentified medication.',
+      sideEffects: 'Unknown until exact active ingredient is verified.',
+      storage: 'Store medicines in a cool, dry place away from children.',
+      warnings: 'Do not consume unidentified tablets. Use a clear photo or enter the printed name manually.',
+      interactions: 'Verify drug interactions with a pharmacist or via the Medicine Information page.',
+      source: 'ocr-unmatched'
+    });
+  } catch (error: any) {
+    console.error('Medicine scan error:', error);
+    res.status(500).json({ error: 'Failed to scan medicine strip' });
   }
 });
 
@@ -600,7 +989,7 @@ function getMockPrescriptions(text: string, lang: string) {
   ];
 }
 
-function handleMockAISymptoms(res: Response, chatHistory: any[], msg: string, lang: string = 'en') {
+async function handleMockAISymptoms(res: Response, chatHistory: any[], msg: string, lang: string = 'en', patientId?: string) {
   const text = msg.toLowerCase();
 
   // Check if it's a query about a tablet/medicine
@@ -684,7 +1073,7 @@ function handleMockAISymptoms(res: Response, chatHistory: any[], msg: string, la
     });
   }
 
-  return res.json({
+  const finalPayload = {
     emergency: false,
     needsMoreInfo: false,
     question: "",
@@ -701,7 +1090,21 @@ function handleMockAISymptoms(res: Response, chatHistory: any[], msg: string, la
     medicineGuidance: "For mild symptoms, you may take standard over-the-counter medications like Paracetamol. If symptoms persist for more than 48 hours, consult a physician.",
     doctorRecommendation: "General physician consultation via voice or chat.",
     prescriptions: getMockPrescriptions(text, lang)
-  });
+  };
+
+  if (patientId) {
+    try {
+      await query(
+        `INSERT INTO consultations (patient_id, symptom_summary, risk_level, confidence_score, health_summary)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [patientId, msg, finalPayload.riskLevel, finalPayload.confidenceScore, finalPayload.summary]
+      );
+    } catch (dbErr) {
+      console.warn('Failed to persist mock consultation:', dbErr);
+    }
+  }
+
+  return res.json(finalPayload);
 }
 
 
@@ -879,7 +1282,7 @@ function handleMockNutrition(res: Response, profile: any, chronic: string, aller
       recommendedFruits: ["బొప్పాయి", "యాపిల్", "జామకాయ", "నారింజ"],
       recommendedVegetables: ["సొరకాయ", "బెండకాయ", "క్యారెట్", "బీరకాయ"],
       proteinSources: ["కందిపప్పు, పెసరపప్పు", "పాలు మరియు పనీర్", "ఉడకబెట్టిన గుడ్లు"],
-      essentialVitamins: ["వి...). విటమిన్ సి (రోగనిరోధక శక్తి పెంచడానికి)", "విటమిన్ డి (ఎముకల బలం కోసం)", "ఐరన్ మరియు కాల్షియం"],
+      essentialVitamins: ["విటమిన్ సి (రోగనిరోధక శక్తి పెంచడానికి)", "విటమిన్ డి (ఎముకల బలం కోసం)", "ఐరన్ మరియు కాల్షియం"],
       recoveryDietPlan: "ఉదయం: రాగి జావ లేదా ఇడ్లీ. మధ्याహ్నం: గోధుమ రొట్టె లేదా బ్రౌన్ రైస్ తో పప్పు మరియు కూర. రాత్రి: తేలికపాటి భోజనం (కిచిడీ) మరియు ఒక గ్లాసు పాలు."
     });
   } else if (lang === 'hi') {
@@ -937,7 +1340,7 @@ function handleMockReportAnalysis(res: Response, text: string, filename: string,
           marker: "ఫాస్టింగ్ బ్లడ్ షుగర్ (Fasting Glucose)",
           value: hasGlucose ? "135 mg/dL" : "90 mg/dL",
           status: hasGlucose ? "high" : "normal",
-          interpretation: hasGlucose ? "గ్లూకోజ్ уровень సాధారణం కంటే ఎక్కువ. మధుమేహం ఉండే అవకాశం ఉంది." : "రక్తంలో చక్కెర స్థాయిలు అదుపులో ఉన్నాయి."
+          interpretation: hasGlucose ? "గ్లూకోజ్ స్థాయి సాధారణం కంటే ఎక్కువ. మధుమేహం ఉండే అవకాశం ఉంది." : "రక్తంలో చక్కెర స్థాయిలు అదుపులో ఉన్నాయి."
         }
       ],
       problems: [

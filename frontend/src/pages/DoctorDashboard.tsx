@@ -1,15 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useLanguage } from '../context/LanguageContext';
 import ConsultationPanel from '../components/ConsultationPanel';
 import { 
-  Clipboard, Calendar, MessageSquare, Plus, Trash2, 
-  UserCheck, AlertCircle, FileText, Send, User, ChevronRight, Check, Video
+  Calendar, MessageSquare, Plus, Trash2, 
+  AlertCircle, Video
 } from 'lucide-react';
 
 const DoctorDashboard: React.FC = () => {
   const { user, token, apiBase } = useAuth();
-  const { t } = useLanguage();
 
   const [appointments, setAppointments] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<'appointments' | 'chat' | 'prescription'>('appointments');
@@ -32,13 +30,8 @@ const DoctorDashboard: React.FC = () => {
   // Consultation Panel State
   const [activeConsultation, setActiveConsultation] = useState<any | null>(null);
 
-  useEffect(() => {
-    if (user?.isVerified) {
-      fetchAppointments();
-    }
-  }, [token]);
-
-  const fetchAppointments = async () => {
+  const fetchAppointments = useCallback(async () => {
+    if (!token) return;
     try {
       const res = await fetch(`${apiBase}/doctor/appointments`, {
         headers: { 'Authorization': `Bearer ${token}` }
@@ -48,7 +41,13 @@ const DoctorDashboard: React.FC = () => {
     } catch (err) {
       console.error(err);
     }
-  };
+  }, [apiBase, token]);
+
+  useEffect(() => {
+    if (token && user?.isVerified) {
+      fetchAppointments();
+    }
+  }, [token, user?.isVerified, fetchAppointments]);
 
   const handleUpdateStatus = async (apptId: string, newStatus: 'accepted' | 'completed' | 'cancelled') => {
     try {
@@ -112,6 +111,20 @@ const DoctorDashboard: React.FC = () => {
       return;
     }
 
+    const validMeds = medicines
+      .map(m => ({
+        name: m.name.trim(),
+        dosage: m.dosage.trim(),
+        frequency: m.frequency.trim(),
+        instruction: m.instruction?.trim() || ''
+      }))
+      .filter(m => m.name && m.dosage && m.frequency);
+
+    if (validMeds.length === 0) {
+      alert("Please provide medicine name, dosage, and frequency for at least one medication.");
+      return;
+    }
+
     setPrescriptionLoading(true);
     try {
       const res = await fetch(`${apiBase}/doctor/prescriptions`, {
@@ -122,7 +135,7 @@ const DoctorDashboard: React.FC = () => {
         },
         body: JSON.stringify({
           patientId: selectedAppt.patient_id,
-          medicineData: medicines.filter(m => m.name),
+          medicineData: validMeds,
           notes: prescriptionNotes
         })
       });
@@ -135,8 +148,11 @@ const DoctorDashboard: React.FC = () => {
         handleUpdateStatus(selectedAppt.id, 'completed'); // Automatically complete visit
         setActiveTab('appointments');
       } else {
-        const d = await res.json();
-        alert("Error creating prescription: " + (d.error || 'Unknown error'));
+        const d = await res.json().catch(() => ({}));
+        const errMsg = Array.isArray(d.error)
+          ? d.error.map((item: any) => item.message || String(item)).join(', ')
+          : (d.error || 'Unknown error');
+        alert("Error creating prescription: " + errMsg);
       }
     } catch (err) {
       setPrescriptionLoading(false);
@@ -234,7 +250,7 @@ const DoctorDashboard: React.FC = () => {
               activeTab === 'prescription' ? 'bg-brand-600 text-white' : 'text-secondary hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
-            Issue Prescription (Dr. {selectedAppt.patient_name})
+            Issue Prescription ({selectedAppt.patient_name})
           </button>
         )}
       </div>
@@ -309,6 +325,12 @@ const DoctorDashboard: React.FC = () => {
                           >
                             <Video className="h-4 w-4" /> Start Consultation
                           </button>
+                          <button
+                            onClick={() => openChatRoom(selectedAppt.patient_id)}
+                            className="rounded-xl bg-slate-800 px-4 py-2 text-xs font-bold text-white hover:bg-slate-700 flex items-center gap-1"
+                          >
+                            <MessageSquare className="h-4 w-4" /> Message
+                          </button>
                           <button 
                             onClick={() => handleUpdateStatus(selectedAppt.id, 'completed')}
                             className="rounded-xl bg-green-600 px-4 py-2 text-xs font-bold text-white hover:bg-green-700"
@@ -317,12 +339,14 @@ const DoctorDashboard: React.FC = () => {
                           </button>
                         </>
                     )}
-                    <button 
-                      onClick={() => handleUpdateStatus(selectedAppt.id, 'cancelled')}
-                      className="rounded-xl bg-red-50 text-red-600 hover:bg-red-100 px-4 py-2 text-xs font-bold"
-                    >
-                      Cancel Visit
-                    </button>
+                    {(selectedAppt.status === 'pending' || selectedAppt.status === 'accepted') && (
+                      <button 
+                        onClick={() => handleUpdateStatus(selectedAppt.id, 'cancelled')}
+                        className="rounded-xl bg-red-50 text-red-600 hover:bg-red-100 px-4 py-2 text-xs font-bold"
+                      >
+                        Cancel Visit
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -396,7 +420,7 @@ const DoctorDashboard: React.FC = () => {
           <div className="mb-4 border-b border-slate-100 dark:border-slate-800 pb-3 flex justify-between items-center">
             <div>
               <h3 className="text-lg font-bold text-primary">Write Digital Prescription</h3>
-              <p className="text-xs text-secondary">Patient: Dr. Sarah Connor → {selectedAppt.patient_name}</p>
+              <p className="text-xs text-secondary">Doctor: Dr. {user?.name || 'Clinician'} → Patient: {selectedAppt.patient_name}</p>
             </div>
             <button onClick={() => setActiveTab('appointments')} className="text-xs font-bold text-slate-500 hover:underline">
               Back to Appointments
@@ -423,6 +447,7 @@ const DoctorDashboard: React.FC = () => {
                     placeholder="Dosage (500mg)" 
                     value={med.dosage}
                     onChange={e => handleMedChange(idx, 'dosage', e.target.value)}
+                    required
                     className="w-24 rounded-xl border border-slate-200 bg-white/50 px-3 py-2 text-xs focus:outline-none dark:border-slate-800 dark:bg-slate-950"
                   />
                   <input 
@@ -430,6 +455,7 @@ const DoctorDashboard: React.FC = () => {
                     placeholder="Frequency (1-0-1)" 
                     value={med.frequency}
                     onChange={e => handleMedChange(idx, 'frequency', e.target.value)}
+                    required
                     className="w-28 rounded-xl border border-slate-200 bg-white/50 px-3 py-2 text-xs focus:outline-none dark:border-slate-800 dark:bg-slate-950"
                   />
                   <input 

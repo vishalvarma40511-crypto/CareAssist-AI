@@ -1,7 +1,6 @@
 import { Router, Response } from 'express';
-import { query } from '../db';
+import { query, withTransaction } from '../db';
 import { authenticateToken, requireRole, AuthenticatedRequest } from '../middleware/auth';
-import { z } from 'zod';
 
 const router = Router();
 
@@ -60,25 +59,26 @@ router.post('/doctors/verify/:id', async (req: AuthenticatedRequest, res: Respon
   try {
     const doctorId = req.params.id;
 
-    // Begin Transaction
-    await query('BEGIN');
-    
-    const dpUpdate = await query(
-      'UPDATE doctor_profiles SET is_verified = true WHERE user_id = $1 RETURNING user_id',
-      [doctorId]
-    );
+    const found = await withTransaction(async (txQuery) => {
+      const dpUpdate = await txQuery(
+        'UPDATE doctor_profiles SET is_verified = true WHERE user_id = $1 RETURNING user_id',
+        [doctorId]
+      );
 
-    if (dpUpdate.rows.length === 0) {
-      await query('ROLLBACK');
+      if (dpUpdate.rows.length === 0) {
+        return false;
+      }
+
+      await txQuery(
+        'UPDATE users SET is_verified = true WHERE id = $1',
+        [doctorId]
+      );
+      return true;
+    });
+
+    if (!found) {
       return res.status(404).json({ error: 'Doctor profile not found' });
     }
-
-    await query(
-      'UPDATE users SET is_verified = true WHERE id = $1',
-      [doctorId]
-    );
-
-    await query('COMMIT');
 
     // Log action
     await query(
@@ -88,7 +88,6 @@ router.post('/doctors/verify/:id', async (req: AuthenticatedRequest, res: Respon
 
     res.json({ message: 'Doctor verified successfully' });
   } catch (error) {
-    await query('ROLLBACK');
     console.error('Verify doctor error:', error);
     res.status(500).json({ error: 'Failed to verify doctor' });
   }

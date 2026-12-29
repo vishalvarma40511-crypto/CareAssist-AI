@@ -1,10 +1,9 @@
 import React, { useState } from 'react';
-import { Sparkles, CheckSquare, Plus, Droplets, Flame, Footprints, Moon, Award } from 'lucide-react';
+import { Sparkles, CheckSquare, Plus, Droplets, Footprints } from 'lucide-react';
 
 const AIHealthCoach: React.FC = () => {
   const [glassCount, setGlassCount] = useState(3);
   const [steps, setSteps] = useState(3400);
-  const [sleepScore, setSleepScore] = useState(82);
 
   const [coachTasks, setCoachTasks] = useState([
     { id: 1, text: "Hydrate: Drink at least 8 glasses of water today", completed: false, value: 'water' },

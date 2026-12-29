@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Search, FolderOpen, Plus, Download, FileText, Calendar, Filter, Trash2, Check } from 'lucide-react';
+import { Search, FolderOpen, Plus, Download, FileText, Calendar, Trash2 } from 'lucide-react';
 
 interface FileRecord {
   id: number;

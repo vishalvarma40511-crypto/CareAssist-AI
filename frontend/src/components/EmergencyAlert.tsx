@@ -4,9 +4,10 @@ import { useLanguage } from '../context/LanguageContext';
 
 interface EmergencyAlertProps {
   onClose: () => void;
+  onFindHospitals?: () => void;
 }
 
-const EmergencyAlert: React.FC<EmergencyAlertProps> = ({ onClose }) => {
+const EmergencyAlert: React.FC<EmergencyAlertProps> = ({ onClose, onFindHospitals }) => {
   const { t } = useLanguage();
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -19,11 +20,29 @@ const EmergencyAlert: React.FC<EmergencyAlertProps> = ({ onClose }) => {
   };
 
   const handleFindHospitals = () => {
-    setStatusMessage("Locating nearest clinics and emergency centers...");
-    setTimeout(() => {
-      setStatusMessage(null);
-      window.open("https://www.google.com/maps/search/hospitals+near+me", "_blank");
-    }, 1500);
+    if (onFindHospitals) {
+      onFindHospitals();
+      return;
+    }
+    // Synchronous open prevents browser popup blockers from blocking the tab
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const { latitude, longitude } = pos.coords;
+          window.open(
+            `https://www.google.com/maps/search/hospitals+near+me/@${latitude},${longitude},14z`,
+            '_blank',
+            'noopener,noreferrer'
+          );
+        },
+        () => {
+          window.open('https://www.google.com/maps/search/hospitals+near+me', '_blank', 'noopener,noreferrer');
+        },
+        { timeout: 3000 }
+      );
+    } else {
+      window.open('https://www.google.com/maps/search/hospitals+near+me', '_blank', 'noopener,noreferrer');
+    }
   };
 
   const handleStartVideo = () => {

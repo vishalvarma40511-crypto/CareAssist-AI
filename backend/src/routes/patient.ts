@@ -1,4 +1,5 @@
 import { Router, Response } from 'express';
+import https from 'https';
 import { query } from '../db';
 import { authenticateToken, requireRole, AuthenticatedRequest } from '../middleware/auth';
 import { z } from 'zod';
@@ -52,14 +53,15 @@ router.get('/dashboard', async (req: AuthenticatedRequest, res: Response) => {
     const patientId = req.user?.id;
 
     // 1. Fetch upcoming appointments
+    const nowIso = new Date().toISOString();
     const appointments = await query(
       `SELECT a.*, u.name as doctor_name, dp.specialty 
        FROM appointments a
        JOIN users u ON a.doctor_id = u.id
        JOIN doctor_profiles dp ON u.id = dp.user_id
-       WHERE a.patient_id = $1 AND a.appointment_date >= NOW() AND a.status != 'cancelled'
+       WHERE a.patient_id = $1 AND a.appointment_date >= $2 AND a.status != 'cancelled'
        ORDER BY a.appointment_date ASC LIMIT 5`,
-      [patientId]
+      [patientId, nowIso]
     );
 
     // 2. Fetch medication reminders
@@ -147,7 +149,7 @@ router.post('/records', async (req: AuthenticatedRequest, res: Response) => {
     );
     res.status(201).json(result.rows[0]);
   } catch (error: any) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors });
+    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     console.error('Add health record error:', error);
     res.status(500).json({ error: 'Failed to add health record' });
   }
@@ -175,7 +177,7 @@ router.post('/reminders', async (req: AuthenticatedRequest, res: Response) => {
     );
     res.status(201).json(result.rows[0]);
   } catch (error: any) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors });
+    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     res.status(500).json({ error: 'Failed to create reminder' });
   }
 });
@@ -184,6 +186,9 @@ router.post('/reminders', async (req: AuthenticatedRequest, res: Response) => {
 router.put('/reminders/:id', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { active } = req.body;
+    if (typeof active !== 'boolean') {
+      return res.status(400).json({ error: 'active boolean field is required' });
+    }
     const result = await query(
       'UPDATE reminders SET active = $1 WHERE id = $2 AND patient_id = $3 RETURNING *',
       [active, req.params.id, req.user?.id]
@@ -225,7 +230,7 @@ router.post('/adherence', async (req: AuthenticatedRequest, res: Response) => {
     );
     res.json(result.rows[0]);
   } catch (error: any) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors });
+    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     console.error('Adherence logging error:', error);
     res.status(500).json({ error: 'Failed to log adherence status' });
   }
@@ -277,7 +282,7 @@ router.post('/appointments', async (req: AuthenticatedRequest, res: Response) =>
     );
     res.status(201).json(result.rows[0]);
   } catch (error: any) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors });
+    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     console.error("Error booking appointment:", error);
     res.status(500).json({ error: 'Failed to book appointment', details: error?.message || String(error) });
   }
@@ -333,13 +338,13 @@ router.post('/messages', async (req: AuthenticatedRequest, res: Response) => {
     );
     res.status(201).json(result.rows[0]);
   } catch (error: any) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors });
+    if (error instanceof z.ZodError) return res.status(400).json({ error: error.errors.map((e) => e.message).join(', ') });
     res.status(500).json({ error: 'Failed to send message' });
   }
 });
 
-// GET /api/patient/messages/:appointmentId — fetch message history for a consultation
-router.get('/messages/:appointmentId', async (req: AuthenticatedRequest, res: Response) => {
+// GET /api/patient/appointments/:appointmentId/messages — fetch message history for a consultation
+router.get('/appointments/:appointmentId/messages', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { appointmentId } = req.params;
     const patientId = req.user?.id;
@@ -404,25 +409,46 @@ router.get('/profile', async (req: AuthenticatedRequest, res: Response) => {
   }
 });
 
-// POST /api/patient/profile — update patient details including SOS metadata
+// POST /api/patient/profile — update patient details including SOS metadata (supports partial updates)
 router.post('/profile', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const patientId = req.user?.id;
-    const { name, phone, age, gender, height, weight, pregnancyStatus, bloodGroup, allergies, medicalHistory, emergencyContacts } = req.body;
-    
+    const existingRes = await query(
+      `SELECT name, phone, age, gender, height, weight, pregnancy_status, blood_group, allergies, medical_history, emergency_contacts FROM users WHERE id = $1`,
+      [patientId]
+    );
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Patient not found' });
+    }
+    const existing = existingRes.rows[0];
+    const body = req.body || {};
+
+    const nextName = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : existing.name;
+    const nextPhone = body.phone !== undefined ? (body.phone || null) : existing.phone;
+    const nextAge = body.age !== undefined ? (body.age || null) : existing.age;
+    const nextGender = body.gender !== undefined ? (body.gender || null) : existing.gender;
+    const nextHeight = body.height !== undefined ? (body.height || null) : existing.height;
+    const nextWeight = body.weight !== undefined ? (body.weight || null) : existing.weight;
+    const nextPregnancy = body.pregnancyStatus !== undefined ? Boolean(body.pregnancyStatus) : Boolean(existing.pregnancy_status);
+    const nextBloodGroup = body.bloodGroup !== undefined ? (body.bloodGroup || null) : existing.blood_group;
+    const nextAllergies = body.allergies !== undefined ? (body.allergies || null) : existing.allergies;
+    const nextMedicalHistory = body.medicalHistory !== undefined ? (body.medicalHistory || null) : existing.medical_history;
+    const nextEmergencyContacts = body.emergencyContacts !== undefined ? (body.emergencyContacts || null) : existing.emergency_contacts;
+
     await query(
       `UPDATE users 
        SET name = $1, phone = $2, age = $3, gender = $4, height = $5, weight = $6, pregnancy_status = $7, blood_group = $8, allergies = $9, medical_history = $10, emergency_contacts = $11
        WHERE id = $12`,
       [
-        name, phone, age || null, gender || null, height || null, weight || null, 
-        pregnancyStatus ? 1 : 0, bloodGroup || null, allergies || null, medicalHistory || null, emergencyContacts || null,
+        nextName, nextPhone, nextAge, nextGender, nextHeight, nextWeight,
+        nextPregnancy, nextBloodGroup, nextAllergies, nextMedicalHistory, nextEmergencyContacts,
         patientId
       ]
     );
-    
+
     res.json({ message: 'Profile updated successfully' });
   } catch (error) {
+    console.error('Update patient profile error:', error);
     res.status(500).json({ error: 'Failed to update patient profile' });
   }
 });
@@ -446,26 +472,33 @@ router.post('/wellness', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const patientId = req.user?.id;
     const { date, sleepHours, mood, stressLevel, waterIntake, exerciseMins, weight, energyLevel, painLevel, temperature, bloodPressure, sugarLevel } = req.body;
-    
+    const logDate = typeof date === 'string' && date.trim() ? date.trim() : new Date().toISOString().split('T')[0];
+
     // Auto-calculate Daily Health Score (0-100)
     let score = 50; // base
-    if (sleepHours >= 7 && sleepHours <= 9) score += 15;
-    else if (sleepHours > 5) score += 5;
-    
+    if (typeof sleepHours === 'number') {
+      if (sleepHours >= 7 && sleepHours <= 9) score += 15;
+      else if (sleepHours > 5) score += 5;
+    }
+
     if (mood === 'excellent' || mood === 'happy') score += 15;
     else if (mood === 'good') score += 10;
-    
+
     if (stressLevel === 'low') score += 15;
     else if (stressLevel === 'medium') score += 5;
-    
-    if (waterIntake >= 2.5) score += 15;
-    else if (waterIntake >= 1.5) score += 8;
-    
-    if (exerciseMins >= 30) score += 15;
-    else if (exerciseMins > 0) score += 8;
-    
-    if (energyLevel >= 4) score += 10;
-    if (painLevel <= 2) score += 10;
+
+    if (typeof waterIntake === 'number') {
+      if (waterIntake >= 2.5) score += 15;
+      else if (waterIntake >= 1.5) score += 8;
+    }
+
+    if (typeof exerciseMins === 'number') {
+      if (exerciseMins >= 30) score += 15;
+      else if (exerciseMins > 0) score += 8;
+    }
+
+    if (typeof energyLevel === 'number' && energyLevel >= 4) score += 10;
+    if (typeof painLevel === 'number' && painLevel <= 2) score += 10;
     if (score > 100) score = 100;
     if (score < 10) score = 10;
 
@@ -486,8 +519,8 @@ router.post('/wellness', async (req: AuthenticatedRequest, res: Response) => {
          sugar_level = EXCLUDED.sugar_level,
          health_score = EXCLUDED.health_score`,
       [
-        patientId, date, sleepHours || null, mood || null, stressLevel || null, waterIntake || null, exerciseMins || null,
-        weight || null, energyLevel || null, painLevel || null, temperature || null, bloodPressure || null, sugarLevel || null,
+        patientId, logDate, sleepHours ?? null, mood || null, stressLevel || null, waterIntake ?? null, exerciseMins ?? null,
+        weight ?? null, energyLevel ?? null, painLevel ?? null, temperature ?? null, bloodPressure || null, sugarLevel ?? null,
         score
       ]
     );
@@ -533,25 +566,27 @@ router.post('/diet', async (req: AuthenticatedRequest, res: Response) => {
 });
 
 // Helper for proxying HTTPS requests with a User-Agent
-import https from 'https';
-
-const fetchHttpsJson = (url: string): Promise<string> => {
+const fetchHttpsJson = (url: string, timeoutMs = 9000): Promise<string> => {
   return new Promise((resolve, reject) => {
     const req = https.get(url, {
       headers: {
         'User-Agent': 'CareAssist-AI-Platform/1.0 (contact: support@careassist.ai)',
         'Accept': 'application/json'
       },
-      timeout: 20000 // 20s timeout
+      timeout: timeoutMs
     }, (res) => {
+      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        return fetchHttpsJson(res.headers.location, timeoutMs).then(resolve).catch(reject);
+      }
       if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+        res.resume();
         return reject(new Error(`Status Code: ${res.statusCode}`));
       }
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => resolve(data));
     });
-    
+
     req.on('error', (err) => reject(err));
     req.on('timeout', () => {
       req.destroy();
@@ -560,27 +595,36 @@ const fetchHttpsJson = (url: string): Promise<string> => {
   });
 };
 
-// GET /api/patient/nearby-places — Proxy to Overpass API to avoid browser CORS issues
+// GET /api/patient/nearby-places — Multi-provider OSM proxy (Overpass mirrors + Photon + Nominatim fallback)
 router.get('/nearby-places', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const lat = parseFloat(req.query.lat as string);
     const lon = parseFloat(req.query.lon as string);
     const category = req.query.category as string;
-    const radius = parseInt(req.query.radius as string || '5000', 10);
+    const parsedRadius = parseInt(req.query.radius as string || '5000', 10);
+    const radius = Number.isNaN(parsedRadius) ? 5000 : Math.min(Math.max(parsedRadius, 500), 25000);
 
     if (isNaN(lat) || isNaN(lon) || !category) {
       return res.status(400).json({ error: 'Latitude, longitude and category are required' });
     }
 
     const altTags: Record<string, string[]> = {
-      hospitals: ['amenity=hospital'],
-      clinics: ['amenity=clinic', 'amenity=doctors'],
-      pharmacies: ['amenity=pharmacy'],
+      hospitals: ['amenity=hospital', 'healthcare=hospital'],
+      clinics: ['amenity=clinic', 'amenity=doctors', 'healthcare=clinic'],
+      pharmacies: ['amenity=pharmacy', 'healthcare=pharmacy'],
       diagnostic_centers: ['amenity=laboratory', 'healthcare=laboratory'],
       blood_banks: ['amenity=blood_bank', 'healthcare=blood_bank'],
     };
 
-    const tags = altTags[category] || ['amenity=hospital'];
+    const searchKeywords: Record<string, string[]> = {
+      hospitals: ['hospital'],
+      clinics: ['clinic'],
+      pharmacies: ['pharmacy'],
+      diagnostic_centers: ['diagnostic center', 'laboratory'],
+      blood_banks: ['blood bank'],
+    };
+
+    const tags = altTags[category] || ['amenity=hospital', 'healthcare=hospital'];
     const tagFilters = tags
       .map(tag => {
         const [key, val] = tag.split('=');
@@ -588,15 +632,101 @@ router.get('/nearby-places', async (req: AuthenticatedRequest, res: Response) =>
       })
       .join('\n');
 
-    const overpassQuery = `[out:json][timeout:25];(\n${tagFilters}\n);out center tags;`;
-    const url = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(overpassQuery)}`;
+    const overpassQuery = `[out:json][timeout:10];(\n${tagFilters}\n);out center tags;`;
+    const overpassMirrors = [
+      `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(overpassQuery)}`,
+      `https://overpass.kumi.systems/api/interpreter?data=${encodeURIComponent(overpassQuery)}`
+    ];
 
-    const responseText = await fetchHttpsJson(url);
-    const parsedData = JSON.parse(responseText);
-    res.json(parsedData);
+    for (const mirrorUrl of overpassMirrors) {
+      try {
+        const responseText = await fetchHttpsJson(mirrorUrl, 9000);
+        const parsedData = JSON.parse(responseText);
+        if (Array.isArray(parsedData?.elements) && parsedData.elements.length > 0) {
+          return res.json(parsedData);
+        }
+      } catch (mirrorErr: any) {
+        console.warn(`Overpass mirror failed (${mirrorUrl.split('?')[0]}):`, mirrorErr?.message || mirrorErr);
+      }
+    }
+
+    // Fallback 1: Photon OSM Search API (fast, proximity-biased)
+    const terms = searchKeywords[category] || ['hospital'];
+    const photonElements: any[] = [];
+    for (const term of terms) {
+      try {
+        const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(term)}&lat=${lat}&lon=${lon}&limit=20`;
+        const photonText = await fetchHttpsJson(photonUrl, 8000);
+        const photonData = JSON.parse(photonText);
+        for (const feat of (photonData?.features || [])) {
+          const [fLon, fLat] = feat?.geometry?.coordinates || [];
+          const props = feat?.properties || {};
+          if (typeof fLat !== 'number' || typeof fLon !== 'number') continue;
+          photonElements.push({
+            id: props.osm_id || Math.floor(Math.random() * 1e9),
+            lat: fLat,
+            lon: fLon,
+            tags: {
+              name: props.name || term,
+              amenity: category,
+              'addr:housenumber': props.housenumber,
+              'addr:street': props.street,
+              'addr:city': props.city || props.county || props.state,
+            }
+          });
+        }
+        if (photonElements.length > 0) break;
+      } catch (photonErr: any) {
+        console.warn('Photon fallback failed:', photonErr?.message || photonErr);
+      }
+    }
+
+    if (photonElements.length > 0) {
+      return res.json({ elements: photonElements, source: 'photon' });
+    }
+
+    // Fallback 2: Nominatim bounded search
+    const latDelta = radius / 111000;
+    const lonDelta = radius / (111000 * Math.max(Math.cos((lat * Math.PI) / 180), 0.2));
+    const viewbox = `${lon - lonDelta},${lat + latDelta},${lon + lonDelta},${lat - latDelta}`;
+    const nomElements: any[] = [];
+
+    for (const term of terms) {
+      try {
+        const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(term)}&format=jsonv2&addressdetails=1&extratags=1&limit=20&bounded=1&viewbox=${encodeURIComponent(viewbox)}`;
+        const nomText = await fetchHttpsJson(nomUrl, 8000);
+        const nomData = JSON.parse(nomText);
+        if (Array.isArray(nomData)) {
+          for (const item of nomData) {
+            const nLat = parseFloat(item.lat);
+            const nLon = parseFloat(item.lon);
+            if (Number.isNaN(nLat) || Number.isNaN(nLon)) continue;
+            nomElements.push({
+              id: item.place_id || Math.floor(Math.random() * 1e9),
+              lat: nLat,
+              lon: nLon,
+              tags: {
+                name: item.name || item.display_name?.split(',')[0] || term,
+                amenity: category,
+                phone: item.extratags?.phone || item.extratags?.['contact:phone'],
+                opening_hours: item.extratags?.opening_hours,
+                'addr:street': item.address?.road,
+                'addr:city': item.address?.city || item.address?.town || item.address?.suburb,
+                'addr:full': item.display_name
+              }
+            });
+          }
+        }
+        if (nomElements.length > 0) break;
+      } catch (nomErr: any) {
+        console.warn('Nominatim fallback failed:', nomErr?.message || nomErr);
+      }
+    }
+
+    return res.json({ elements: nomElements, source: 'nominatim' });
   } catch (error: any) {
-    console.error('Overpass proxy error:', error);
-    res.status(500).json({ error: 'Failed to fetch nearby places from Overpass API', details: error.message });
+    console.error('Nearby places proxy error:', error);
+    res.status(500).json({ error: 'Failed to fetch nearby places', details: error.message });
   }
 });
 
