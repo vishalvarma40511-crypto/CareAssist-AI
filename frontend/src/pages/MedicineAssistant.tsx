@@ -30,7 +30,7 @@ const MedicineAssistant: React.FC = () => {
         body: JSON.stringify({ medicineName: queryName, language })
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       setLoading(false);
 
       if (!res.ok) {

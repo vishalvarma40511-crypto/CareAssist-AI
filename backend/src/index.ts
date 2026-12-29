@@ -22,6 +22,7 @@ import adminRoutes from './routes/admin';
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', 1);
 const httpServer = createServer(app);
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-careassist-key-12345';
@@ -397,10 +398,22 @@ async function initPostgresSchema() {
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )`);
 
-    // Seed default admin user (password: password123)
-    await query(`INSERT INTO users (email, password_hash, role, name, is_verified)
-      VALUES ('admin@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'admin', 'System Admin', true)
+    // Seed default admin and sample verified doctors (password: password123)
+    await query(`INSERT INTO users (id, email, password_hash, role, name, is_verified) VALUES
+      ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'admin@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'admin', 'System Admin', true),
+      ('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12', 'doctor1@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'doctor', 'Dr. Sarah Connor', true),
+      ('d0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13', 'doctor2@careassist.ai', '$2a$10$hiLm0VWbzH0g1TGJbxvxrO/U4VCqWvTBFvHGmcV3evs6l0mR/EeYK', 'doctor', 'Dr. John Watson', true)
       ON CONFLICT (email) DO NOTHING`);
+
+    await query(`INSERT INTO doctor_profiles (user_id, specialty, license_number, bio, clinic_address, consultation_fee, is_verified)
+      SELECT id, 'Cardiology', 'MD-992384-US', 'Experienced cardiologist specializing in heart diseases and preventative health care.', '102 Heart Health Ave, Boston, MA', 150.00, true
+      FROM users WHERE email = 'doctor1@careassist.ai'
+      ON CONFLICT (user_id) DO NOTHING`);
+
+    await query(`INSERT INTO doctor_profiles (user_id, specialty, license_number, bio, clinic_address, consultation_fee, is_verified)
+      SELECT id, 'General Medicine', 'MD-118839-US', 'Family physician providing consultation for acute and chronic conditions.', '221B Baker St, London, UK', 75.00, true
+      FROM users WHERE email = 'doctor2@careassist.ai'
+      ON CONFLICT (user_id) DO NOTHING`);
 
     console.log('PostgreSQL schema initialized successfully!');
   } catch (err) {

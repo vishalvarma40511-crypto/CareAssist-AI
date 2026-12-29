@@ -427,7 +427,7 @@ const PatientDashboard: React.FC = () => {
         })
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       setAiLoading(false);
 
       if (!res.ok) {

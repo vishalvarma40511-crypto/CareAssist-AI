@@ -28,19 +28,22 @@ const Login: React.FC = () => {
       const res = await fetch(`${apiBase}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ email: email.trim(), password })
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
-        const errMsg = data.details ? `${data.error} (${data.details})` : (data.error || 'Invalid credentials');
+        const baseErr = Array.isArray(data.error)
+          ? data.error.map((item: any) => item.message || String(item)).join(', ')
+          : data.error;
+        const errMsg = data.details ? `${baseErr} (${data.details})` : (baseErr || 'Invalid credentials');
         throw new Error(errMsg);
       }
 
       // If user is registered but not verified, show OTP modal
       if (!data.user.isVerified) {
-        setOtpEmail(email);
+        setOtpEmail(email.trim());
         setShowOtpVerify(true);
         setError("Account not verified yet. Please enter the OTP code sent to your console/email.");
         setLoading(false);
@@ -50,7 +53,12 @@ const Login: React.FC = () => {
       login(data.token, data.user);
       navigate('/');
     } catch (err: any) {
-      setError(err.message);
+      const msg = err?.message || 'Sign in failed';
+      setError(
+        msg.includes('Failed to fetch')
+          ? `Cannot reach backend server (${apiBase}). Please verify the server is running and VITE_API_BASE_URL is valid.`
+          : msg
+      );
       setLoading(false);
     }
   };
@@ -67,7 +75,7 @@ const Login: React.FC = () => {
         body: JSON.stringify({ email: otpEmail, otp: otpCode })
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         throw new Error(data.error || 'Invalid OTP code');

@@ -38,11 +38,11 @@ const Register: React.FC = () => {
     setLoading(true);
 
     const payload: any = {
-      email,
+      email: email.trim(),
       password,
       role,
-      name,
-      phone: phone || undefined,
+      name: name.trim(),
+      phone: phone.trim() || undefined,
     };
 
     if (role === 'patient') {
@@ -65,7 +65,7 @@ const Register: React.FC = () => {
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         const baseErr = Array.isArray(data.error)
@@ -78,7 +78,12 @@ const Register: React.FC = () => {
       alert('Registration successful! You can now log in.');
       navigate('/login');
     } catch (err: any) {
-      setError(err.message);
+      const msg = err?.message || 'Registration failed';
+      setError(
+        msg.includes('Failed to fetch')
+          ? `Cannot reach backend server (${apiBase}). Please verify the server is running and VITE_API_BASE_URL is valid.`
+          : msg
+      );
     } finally {
       setLoading(false);
     }

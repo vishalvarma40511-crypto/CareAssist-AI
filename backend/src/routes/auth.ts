@@ -41,9 +41,10 @@ const generateOTP = () => Math.floor(100000 + Math.random() * 900000).toString()
 router.post('/register', async (req: Request, res: Response) => {
   try {
     const data = registerSchema.parse(req.body);
-    
-    // Check if user already exists
-    const existing = await query('SELECT id FROM users WHERE email = $1', [data.email]);
+    const normalizedEmail = data.email.trim().toLowerCase();
+
+    // Check if user already exists (case-insensitive)
+    const existing = await query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [normalizedEmail]);
     if (existing.rows.length > 0) {
       return res.status(400).json({ error: 'Email already registered' });
     }
@@ -72,10 +73,10 @@ router.post('/register', async (req: Request, res: Response) => {
         `INSERT INTO users (email, password_hash, role, name, phone, age, gender, height, weight, otp_code, otp_expires_at, is_verified) 
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, email, role, name`,
         [
-          data.email,
+          normalizedEmail,
           passwordHash,
           data.role,
-          data.name,
+          data.name.trim(),
           data.phone || null,
           data.age || null,
           data.gender || null,
@@ -110,7 +111,7 @@ router.post('/register', async (req: Request, res: Response) => {
     res.status(201).json({
       message: 'Registration successful! You can now log in.',
       userId,
-      email: data.email
+      email: normalizedEmail
     });
   } catch (error: any) {
     if (error instanceof z.ZodError) {
@@ -125,8 +126,9 @@ router.post('/register', async (req: Request, res: Response) => {
 router.post('/login', async (req: Request, res: Response) => {
   try {
     const { email, password } = loginSchema.parse(req.body);
+    const normalizedEmail = email.trim().toLowerCase();
 
-    const userRes = await query('SELECT * FROM users WHERE email = $1', [email]);
+    const userRes = await query('SELECT * FROM users WHERE LOWER(email) = LOWER($1)', [normalizedEmail]);
     if (userRes.rows.length === 0) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
@@ -188,9 +190,10 @@ router.post('/verify-otp', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Email and OTP code are required' });
     }
 
+    const normalizedEmail = String(email).trim().toLowerCase();
     const userRes = await query(
-      'SELECT id, otp_code, otp_expires_at FROM users WHERE email = $1',
-      [email]
+      'SELECT id, otp_code, otp_expires_at FROM users WHERE LOWER(email) = LOWER($1)',
+      [normalizedEmail]
     );
 
     if (userRes.rows.length === 0) {
@@ -228,7 +231,8 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Email is required' });
     }
 
-    const userRes = await query('SELECT id FROM users WHERE email = $1', [email]);
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const userRes = await query('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [normalizedEmail]);
     if (userRes.rows.length === 0) {
       return res.status(404).json({ error: 'User not found' });
     }
@@ -237,8 +241,8 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
     const otpExpires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
     await query(
-      'UPDATE users SET otp_code = $1, otp_expires_at = $2 WHERE email = $3',
-      [otp, otpExpires, email]
+      'UPDATE users SET otp_code = $1, otp_expires_at = $2 WHERE id = $3',
+      [otp, otpExpires, userRes.rows[0].id]
     );
 
     console.log(`[CareAssist Forgot Password OTP] OTP for ${email} is ${otp}`);

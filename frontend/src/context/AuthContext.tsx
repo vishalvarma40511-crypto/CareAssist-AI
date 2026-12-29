@@ -44,11 +44,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.location.hostname === '::1' ||
     /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname);
 
-  const apiBase = import.meta.env.VITE_API_BASE_URL || (
-    isLocalHost
-      ? `http://${window.location.hostname === '::1' ? 'localhost' : window.location.hostname}:5000/api`
-      : `${window.location.origin.replace('careassist-frontend', 'careassist-backend').replace('-frontend', '-backend')}/api`
-  );
+  const rawEnvApiBase = (import.meta.env.VITE_API_BASE_URL || '').trim();
+  const normalizeApiBase = (url: string) => {
+    let clean = url.trim().replace(/\/+$/, '');
+    // Repair common typos like ".onrender.com.api" -> ".onrender.com/api"
+    if (/\.onrender\.com\.api$/i.test(clean) || /\.[a-z]{2,}\.api$/i.test(clean)) {
+      clean = clean.replace(/\.api$/i, '/api');
+    }
+    if (!clean.endsWith('/api')) {
+      clean = `${clean}/api`;
+    }
+    return clean;
+  };
+
+  const apiBase = rawEnvApiBase
+    ? normalizeApiBase(rawEnvApiBase)
+    : (
+      isLocalHost
+        ? `http://${window.location.hostname === '::1' ? 'localhost' : window.location.hostname}:5000/api`
+        : `${window.location.origin.replace('careassist-frontend', 'careassist-backend').replace('-frontend', '-backend')}/api`
+    );
 
   useEffect(() => {
     // Intercept invalid/expired token responses targeting our API and clear stale sessions
