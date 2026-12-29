@@ -321,13 +321,25 @@ const parseSqliteRow = (row: any) => {
   return parsed;
 };
 
-const normalizeSqliteParams = (params: any[]) =>
-  params.map((p) => (p instanceof Date ? p.toISOString() : p));
+const prepareSqliteQuery = (text: string, params: any[]): { sql: string; params: any[] } => {
+  const expandedParams: any[] = [];
+  let hasPlaceholders = false;
 
-const normalizeSqliteSql = (text: string) => {
-  let sqliteSql = text.replace(/\$\d+/g, '?');
-  sqliteSql = sqliteSql.replace(/\bNOW\(\)/gi, "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')");
-  return sqliteSql;
+  // Map each $n placeholder (including repeated or out-of-order refs) to positional SQLite ?
+  const withOrderedParams = text.replace(/\$(\d+)/g, (_, numStr) => {
+    hasPlaceholders = true;
+    const raw = params[Number(numStr) - 1];
+    expandedParams.push(raw instanceof Date ? raw.toISOString() : raw);
+    return '?';
+  });
+
+  const sql = withOrderedParams.replace(/\bNOW\(\)/gi, "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')");
+  return {
+    sql,
+    params: hasPlaceholders
+      ? expandedParams
+      : params.map((p) => (p instanceof Date ? p.toISOString() : p)),
+  };
 };
 
 export const fallbackToSqlite = () => {
@@ -364,8 +376,7 @@ export const query = async (text: string, params: any[] = []): Promise<{ rows: a
     if (!sqliteDb) throw new Error('SQLite database not initialized');
 
     return new Promise((resolve, reject) => {
-      const sqliteSql = normalizeSqliteSql(text);
-      const sqliteParams = normalizeSqliteParams(params);
+      const { sql: sqliteSql, params: sqliteParams } = prepareSqliteQuery(text, params);
 
       sqliteDb!.all(sqliteSql, sqliteParams, (err, rows) => {
         if (err) {

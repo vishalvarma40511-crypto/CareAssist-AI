@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { Send, Video, MessageSquare, X, Wifi, WifiOff, Phone } from 'lucide-react';
-import JitsiMeetEmbed from './JitsiMeetEmbed';
+import WebRTCCall from './WebRTCCall';
 
 interface Message {
   id?: string;
@@ -36,7 +36,9 @@ const ConsultationPanel: React.FC<ConsultationPanelProps> = ({
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [connected, setConnected] = useState(false);
+  const [roomJoined, setRoomJoined] = useState(false);
   const [socketError, setSocketError] = useState<string | null>(null);
+  const [socketInstance, setSocketInstance] = useState<Socket | null>(null);
   const [videoActive, setVideoActive] = useState(
     appointment.type === 'video' || appointment.type === 'voice'
   );
@@ -54,17 +56,22 @@ const ConsultationPanel: React.FC<ConsultationPanelProps> = ({
     });
 
     socketRef.current = socket;
+    setSocketInstance(socket);
 
     socket.on('connect', () => {
       setConnected(true);
+      setRoomJoined(false);
       setSocketError(null);
       socket.emit('join_consultation', { appointmentId: appointment.id });
     });
 
-    socket.on('disconnect', () => setConnected(false));
+    socket.on('disconnect', () => {
+      setConnected(false);
+      setRoomJoined(false);
+    });
 
     socket.on('joined', () => {
-      console.log('Joined consultation room');
+      setRoomJoined(true);
     });
 
     socket.on('message_history', (history: Message[]) => {
@@ -85,6 +92,9 @@ const ConsultationPanel: React.FC<ConsultationPanelProps> = ({
     });
 
     return () => {
+      setConnected(false);
+      setRoomJoined(false);
+      setSocketInstance(null);
       socket.disconnect();
     };
   }, [appointment.id, token, apiBase]);
@@ -227,32 +237,38 @@ const ConsultationPanel: React.FC<ConsultationPanelProps> = ({
           </>
         )}
 
-        {/* Video Call View — Jitsi Meet */}
+        {/* Video / Voice Call View — In-App WebRTC with external fallback */}
         {activeView === 'video' && (
-          <div className="flex-1 flex flex-col">
+          <div className="flex-1 flex flex-col min-h-0">
             {!videoActive ? (
               <div className="flex-1 flex flex-col items-center justify-center gap-4 p-8">
                 <div className="w-20 h-20 rounded-full bg-indigo-600/20 flex items-center justify-center">
                   <Video size={36} className="text-indigo-400" />
                 </div>
                 <div className="text-center">
-                  <h3 className="text-white font-semibold text-lg">Start Video Call</h3>
+                  <h3 className="text-white font-semibold text-lg">
+                    Start {appointment.type === 'voice' ? 'Voice' : 'Video'} Call
+                  </h3>
                   <p className="text-slate-400 text-sm mt-1">
-                    Join a secure video consultation with {otherName}
+                    Join a secure {appointment.type === 'voice' ? 'voice' : 'video'} consultation with {otherName}
                   </p>
-                  <p className="text-slate-500 text-xs mt-1">Powered by Jitsi Meet — no download required</p>
+                  <p className="text-slate-500 text-xs mt-1">Direct encrypted WebRTC call — no external embed required</p>
                 </div>
                 <button
                   onClick={() => setVideoActive(true)}
                   className="flex items-center gap-2 px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-2xl transition-all shadow-lg shadow-indigo-900/40">
-                  <Phone size={18} /> Join Video Call
+                  <Phone size={18} /> Join {appointment.type === 'voice' ? 'Voice' : 'Video'} Call
                 </button>
               </div>
             ) : (
-              <div className="flex-1 relative">
-                <JitsiMeetEmbed
-                  room={jitsiRoom}
+              <div className="flex-1 relative min-h-0 flex">
+                <WebRTCCall
+                  socket={socketInstance}
+                  roomJoined={roomJoined}
+                  appointmentId={appointment.id}
+                  jitsiRoom={jitsiRoom}
                   userName={user.name || 'User'}
+                  otherName={otherName || 'Participant'}
                   voiceOnly={appointment.type === 'voice'}
                   onEnd={() => setVideoActive(false)}
                 />

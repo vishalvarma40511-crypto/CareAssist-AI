@@ -228,7 +228,135 @@ io.on('connection', (socket) => {
     }
   });
 
+  const ensureRoomAccess = async (appointmentId?: string): Promise<string | null> => {
+    if (!appointmentId) return null;
+    const room = `consultation_${appointmentId}`;
+    if (socket.rooms.has(room)) return room;
+
+    const appts = await query(
+      `SELECT * FROM appointments WHERE id = $1 AND (patient_id = $2 OR doctor_id = $2) AND status = 'accepted'`,
+      [appointmentId, user.id]
+    );
+    if (!appts || appts.rows.length === 0) {
+      socket.emit('error', { message: 'Appointment not found or not accepted' });
+      return null;
+    }
+    const appt = appts.rows[0];
+    if (!isWithinConsultationSlot(appt.appointment_date)) {
+      socket.emit('error', { message: 'Consultation session is not active at this time' });
+      return null;
+    }
+    socket.join(room);
+    socket.data.appointmentId = appointmentId;
+    socket.data.appointmentDate = appt.appointment_date;
+    return room;
+  };
+
+  // WebRTC call signaling within the verified consultation room
+  socket.on('webrtc_join_call', async ({ appointmentId, voiceOnly }: { appointmentId: string; voiceOnly?: boolean }) => {
+    try {
+      const room = await ensureRoomAccess(appointmentId);
+      if (!room) return;
+
+      socket.data.inCall = true;
+      socket.data.inCallAppointmentId = appointmentId;
+      socket.data.voiceOnly = Boolean(voiceOnly);
+
+      const socketsInRoom = await io.in(room).fetchSockets();
+      for (const peer of socketsInRoom) {
+        if (peer.id !== socket.id && peer.data?.inCall && peer.data?.inCallAppointmentId === appointmentId) {
+          socket.emit('webrtc_peer_joined', {
+            peerId: peer.id,
+            userName: peer.data?.user?.name || 'Participant',
+            role: peer.data?.user?.role,
+            voiceOnly: Boolean(peer.data?.voiceOnly)
+          });
+          io.to(peer.id).emit('webrtc_peer_joined', {
+            peerId: socket.id,
+            userName: user?.name || 'Participant',
+            role: user?.role,
+            voiceOnly: Boolean(voiceOnly)
+          });
+        }
+      }
+    } catch (err) {
+      console.error('[Socket] webrtc_join_call error:', err);
+      socket.emit('error', { message: 'Failed to join audio/video call' });
+    }
+  });
+
+  const relayWebRTCSignal = async (
+    eventName: 'webrtc_offer' | 'webrtc_answer' | 'webrtc_ice_candidate',
+    appointmentId: string,
+    targetPeerId: string | undefined,
+    payload: Record<string, unknown>
+  ) => {
+    const room = await ensureRoomAccess(appointmentId);
+    if (!room) return;
+
+    const outgoing = {
+      ...payload,
+      appointmentId,
+      fromPeerId: socket.id,
+      userName: user?.name || 'Participant'
+    };
+
+    if (targetPeerId) {
+      const socketsInRoom = await io.in(room).fetchSockets();
+      if (socketsInRoom.some((s) => s.id === targetPeerId)) {
+        io.to(targetPeerId).emit(eventName, outgoing);
+      }
+      return;
+    }
+
+    socket.to(room).emit(eventName, outgoing);
+  };
+
+  socket.on('webrtc_offer', async ({ appointmentId, targetPeerId, sdp }: { appointmentId: string; targetPeerId?: string; sdp: unknown }) => {
+    try {
+      await relayWebRTCSignal('webrtc_offer', appointmentId, targetPeerId, { sdp });
+    } catch (err) {
+      console.error('[Socket] webrtc_offer error:', err);
+    }
+  });
+
+  socket.on('webrtc_answer', async ({ appointmentId, targetPeerId, sdp }: { appointmentId: string; targetPeerId?: string; sdp: unknown }) => {
+    try {
+      await relayWebRTCSignal('webrtc_answer', appointmentId, targetPeerId, { sdp });
+    } catch (err) {
+      console.error('[Socket] webrtc_answer error:', err);
+    }
+  });
+
+  socket.on('webrtc_ice_candidate', async ({ appointmentId, targetPeerId, candidate }: { appointmentId: string; targetPeerId?: string; candidate: unknown }) => {
+    try {
+      await relayWebRTCSignal('webrtc_ice_candidate', appointmentId, targetPeerId, { candidate });
+    } catch (err) {
+      console.error('[Socket] webrtc_ice_candidate error:', err);
+    }
+  });
+
+  socket.on('webrtc_leave_call', ({ appointmentId }: { appointmentId?: string } = {}) => {
+    const activeApptId = appointmentId || socket.data.inCallAppointmentId || socket.data.appointmentId;
+    socket.data.inCall = false;
+    socket.data.inCallAppointmentId = undefined;
+    if (activeApptId) {
+      socket.to(`consultation_${activeApptId}`).emit('webrtc_peer_left', {
+        peerId: socket.id,
+        userName: user?.name || 'Participant'
+      });
+    }
+  });
+
   socket.on('disconnect', () => {
+    if (socket.data.inCall && socket.data.inCallAppointmentId) {
+      socket.to(`consultation_${socket.data.inCallAppointmentId}`).emit('webrtc_peer_left', {
+        peerId: socket.id,
+        userName: user?.name || 'Participant'
+      });
+      socket.data.inCall = false;
+      socket.data.inCallAppointmentId = undefined;
+    }
     console.log(`[Socket] Disconnected: ${user?.name}`);
   });
 });
