@@ -51,22 +51,84 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   useEffect(() => {
-    // Load from storage safely
+    // Intercept invalid/expired token responses targeting our API and clear stale sessions
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await originalFetch(input, init);
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(apiBase) && !url.includes('/auth/login') && !url.includes('/auth/register')) {
+        if (res.status === 401) {
+          setToken(null);
+          setUser(null);
+          localStorage.removeItem('careassist_token');
+          localStorage.removeItem('careassist_user');
+        } else if (res.status === 403) {
+          try {
+            const body = await res.clone().json();
+            if (typeof body?.error === 'string' && body.error.toLowerCase().includes('token')) {
+              setToken(null);
+              setUser(null);
+              localStorage.removeItem('careassist_token');
+              localStorage.removeItem('careassist_user');
+            }
+          } catch { /* ignore non-JSON 403 */ }
+        }
+      }
+      return res;
+    };
+    return () => {
+      window.fetch = originalFetch;
+    };
+  }, [apiBase]);
+
+  useEffect(() => {
+    // Load from storage safely and validate stored session against current backend
     const storedToken = localStorage.getItem('careassist_token');
     const storedUser = localStorage.getItem('careassist_user');
 
-    if (storedToken && storedUser) {
-      try {
-        const parsed = JSON.parse(storedUser);
-        setToken(storedToken);
-        setUser(parsed);
-      } catch {
-        localStorage.removeItem('careassist_token');
-        localStorage.removeItem('careassist_user');
-      }
+    if (!storedToken || !storedUser) {
+      setIsLoading(false);
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(storedUser);
+      setToken(storedToken);
+      setUser(parsed);
+    } catch {
+      localStorage.removeItem('careassist_token');
+      localStorage.removeItem('careassist_user');
+      setIsLoading(false);
+      return;
     }
     setIsLoading(false);
-  }, []);
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${apiBase}/auth/me`, {
+          headers: { 'Authorization': `Bearer ${storedToken}` }
+        });
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          setToken(null);
+          setUser(null);
+          localStorage.removeItem('careassist_token');
+          localStorage.removeItem('careassist_user');
+        } else if (res.ok) {
+          const freshUser = await res.json();
+          setUser(freshUser);
+          localStorage.setItem('careassist_user', JSON.stringify(freshUser));
+        }
+      } catch {
+        // Keep session on temporary network/cold-start failure
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBase]);
 
   const login = (newToken: string, newUser: User) => {
     setToken(newToken);

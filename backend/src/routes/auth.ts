@@ -1,12 +1,15 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import dotenv from 'dotenv';
 import { query, withTransaction } from '../db';
 import { z } from 'zod';
 import { authenticateToken, AuthenticatedRequest } from '../middleware/auth';
 
+dotenv.config();
+
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-careassist-key-12345';
+const getJwtSecret = () => process.env.JWT_SECRET || 'super-secret-careassist-key-12345';
 
 // Zod schemas for input validation
 const registerSchema = z.object({
@@ -138,8 +141,8 @@ router.post('/login', async (req: Request, res: Response) => {
     // Create JWT (include name so real-time chat has sender display name)
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role, name: user.name },
-      JWT_SECRET,
-      { expiresIn: '24h' }
+      getJwtSecret(),
+      { expiresIn: '7d' }
     );
 
     // If user is doctor, fetch verification state
